@@ -25,7 +25,7 @@ The installer stops with an error when:
 
 ## Loading the extension from inside an app
 
-The "Load unpacked" picker shows an app as a single item it does not open. A folder inside an app, as in the Misha app, is reached with Cmd+Shift+G and its path, or by dragging it from Finder onto the picker. The installer's message says so.
+The "Load unpacked" picker shows an app as a single item it does not open. A folder inside an app, as in the Misha app, is reached with Cmd+Shift+G and its path, which is the route the installer's message gives. Load the extension from that folder and not from a copy: a copy loads with the same id, because the id comes from the manifest's key, but it does not update when the folder does.
 
 ## What a reload keeps
 

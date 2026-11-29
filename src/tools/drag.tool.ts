@@ -35,7 +35,8 @@ export const createDragTool = (browser: BrowserControlService): IToolDefinition<
     "Drag in a page of the user's browser with the real mouse: from an element or a point to an element or a " +
     'point, for drag and drop, sortable lists, sliders, and moving or resizing on a canvas. The tab is brought to the ' +
     'front and the page confirms the pointer is on the start before the button goes down. Both ends must be on ' +
-    'screen together. Returns what changed on the page. Take refs from tab_read, points from tab_screenshot.',
+    'screen together. Returns what changed on the page. Take refs from tab_read, points from tab_screenshot. ' +
+    'Requires Accessibility and Screen Recording permissions.',
   input,
   execute: async ({
     fromRef,

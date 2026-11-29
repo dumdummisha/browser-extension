@@ -33,7 +33,8 @@ export const createClickTool = (browser: BrowserControlService): IToolDefinition
     'tab_screenshot: the page confirms the pointer reached that point before the click. Returns what changed on the ' +
     'page (lines that appeared with +, went with -), or the new screen after a navigation, so a menu or dialog the ' +
     'click opened needs no tab_read; take a tab_screenshot when that leaves you unsure what happened. A download the ' +
-    "click starts is saved where the browser's save dialog proposes, and the result names the file.",
+    "click starts is saved where the browser's save dialog proposes, and the result names the file. Requires " +
+    'Accessibility and Screen Recording permissions.',
   input,
   execute: async ({
     ref,

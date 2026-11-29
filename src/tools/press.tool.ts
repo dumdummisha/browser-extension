@@ -22,7 +22,8 @@ export const createPressTool = (browser: BrowserControlService): IToolDefinition
   description:
     "Press a key or shortcut in the user's browser with the real keyboard, after bringing the tab to the front. It " +
     'goes to whatever has focus there: Escape to close a dialog, Tab to move between fields, Enter to submit, ' +
-    'arrows in a list. Returns what changed on screen, or the new screen after a navigation.',
+    'arrows in a list. Returns what changed on screen, or the new screen after a navigation. Requires ' +
+    'Accessibility and Screen Recording permissions.',
   input,
   execute: async ({ key, modifiers = [], tabId }) => {
     const action = await browser.press(tabId, key, modifiers)

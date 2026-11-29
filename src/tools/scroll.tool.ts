@@ -22,7 +22,8 @@ const input = z.object({
 export const createScrollTool = (browser: BrowserControlService): IToolDefinition<typeof input> => ({
   description:
     "Scroll a page in the user's browser with the real mouse wheel, over the middle of the page or over an element, " +
-    'and return what is on screen afterwards, in the tab_read format.',
+    'and return what is on screen afterwards, in the tab_read format. Requires Accessibility and Screen Recording ' +
+    'permissions.',
   input,
   execute: async ({ direction, pages = 1, ref, tabId }) =>
     formatSnapshot(await browser.scroll({ direction, pages, ref, tabId })),

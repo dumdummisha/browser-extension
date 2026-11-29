@@ -23,7 +23,7 @@ export const createMouseClickTool = (inputControl: InputControlService): IToolDe
     'macOS only. Click the mouse at its current position. Covers left/right/middle click and double-click via ' +
     'arguments (button, doubleClick, modifiers), so this one tool handles regular click, right-click, double-click ' +
     'and modifier clicks. Move ' +
-    'the cursor first with macos_mouse_move. Requires Accessibility permission.',
+    'the cursor first with macos_mouse_move. Requires Accessibility and Screen Recording permissions.',
   input,
   execute: async ({ button = 'left', doubleClick: isDoubleClick = false, modifiers = [] }) => {
     await inputControl.click(button, isDoubleClick, modifiersFromNames(modifiers))

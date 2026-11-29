@@ -12,7 +12,8 @@ export const createKeyboardTypeTool = (inputControl: InputControlService): ITool
   description:
     'macOS only. Type arbitrary text into the focused element. Injects Unicode directly, so it is layout-independent ' +
     'and correctly produces capitals, symbols, accented letters, and emoji. Use this for entering text; use ' +
-    'macos_keyboard_press for named keys (Enter, Tab) and shortcuts. Requires Accessibility permission.',
+    'macos_keyboard_press for named keys (Enter, Tab) and shortcuts. Requires Accessibility and Screen Recording ' +
+    'permissions.',
   input,
   execute: async ({ text }) => {
     await inputControl.typeText(text)

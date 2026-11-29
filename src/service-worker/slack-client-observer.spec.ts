@@ -121,7 +121,7 @@ const mishaSent = (
 }
 
 describe('[service-worker] Slack client observer - transport check', () => {
-  it("should report an operation unchecked until the client sends it, then check Misha's first request once", () => {
+  it("should report an operation unchecked until the client sends it, then check Misha's first request", () => {
     // Arrange
     const { observer, changes } = observe()
     mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
@@ -469,8 +469,48 @@ describe('[service-worker] Slack client observer - a difference that settles', (
       { key: later, isKeyUnique: true }
     )
 
-    // Assert
+    sent(observer, clientPostWithout('client-2', '_x_csid'))
+
+    // Assert - the client's latest request equals Misha's later one, so keeping that one would report a match
     assert.deepEqual([observer.parity(), changes()], [[CSID_EXTRA], 1])
+  })
+
+  it("should settle as matching when Misha sent first and the client's first request differs", () => {
+    // Arrange
+    const { observer, changes } = observe()
+    mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
+    sent(observer, clientPostWithout('client-1', '_x_csid'))
+    const differing = observer.parity()
+
+    // Act
+    sent(observer, clientPost('client-2'))
+
+    // Assert
+    assert.deepEqual(
+      [differing, observer.parity(), changes()],
+      [[CSID_EXTRA], [{ operation: 'chat.postMessage', state: 'matches' }], 3]
+    )
+  })
+
+  it('should keep the checks of two operations apart while their requests interleave', () => {
+    // Arrange
+    const { observer } = observe()
+    sent(observer, clientPostWithout('client-1', '_x_csid'))
+    mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
+    mishaSent(observer, fileGet('misha-2'), MISHA_FILE)
+
+    // Act
+    sent(observer, fileGet('client-2', 'https://files.slack.com/files-pri/T0EXAMPLE1-F0OTHER001/other.png'))
+    const downloadSettled = observer.parity()
+    sent(observer, clientPost('client-3'))
+
+    // Assert
+    assert.deepEqual(downloadSettled, [CSID_EXTRA, { operation: 'download', state: 'matches' }])
+
+    assert.deepEqual(observer.parity(), [
+      { operation: 'chat.postMessage', state: 'matches' },
+      { operation: 'download', state: 'matches' },
+    ])
   })
 
   it('should not reopen a settled match when a later client request differs', () => {
@@ -488,19 +528,25 @@ describe('[service-worker] Slack client observer - a difference that settles', (
   })
 
   it('should settle an operation left unchecked by a raw body once a readable client request matches', () => {
-    // Arrange
-    const { observer } = observe()
-    sent(observer, clientPost('client-1', { requestBody: { raw: [] } }))
+    // Arrange - Misha sent first, so the raw body turns waiting into a check that reports unchecked as before
+    const { observer, changes } = observe()
     mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
+    sent(observer, clientPost('client-1', { requestBody: { raw: [] } }))
     const unchecked = observer.parity()
+    const changesWhileUnchecked = changes()
 
     // Act
     sent(observer, clientPost('client-2'))
 
     // Assert
     assert.deepEqual(
-      [unchecked, observer.parity()],
-      [[{ operation: 'chat.postMessage', state: 'unchecked' }], [{ operation: 'chat.postMessage', state: 'matches' }]]
+      [unchecked, changesWhileUnchecked, observer.parity(), changes()],
+      [
+        [{ operation: 'chat.postMessage', state: 'unchecked' }],
+        1,
+        [{ operation: 'chat.postMessage', state: 'matches' }],
+        2,
+      ]
     )
   })
 })

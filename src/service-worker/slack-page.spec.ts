@@ -48,7 +48,8 @@ const savedConfig = (url: string, team: Readonly<Record<string, string>> = {}): 
   JSON.stringify({ teams: { T0EXAMPLE1: { user_id: 'U0EXAMPLE1', name: 'Example', token: TOKEN, url, ...team } } })
 
 // The Slack page the command runs in: the workspace's client, with what savedState answers as its saved client state,
-// and the page's other localStorage entries in the map it answers, which the command may change.
+// and the page's other localStorage entries in the map it answers. setItem writes into that map, so a case sees any
+// call of it, and the storage object is frozen, so a write by property assignment throws.
 const openSlackPage = (
   context: TestContext,
   savedState: () => string | null,
@@ -58,12 +59,12 @@ const openSlackPage = (
 
   const page = {
     location: { pathname },
-    localStorage: {
+    localStorage: Object.freeze({
       getItem: (key: string) => (key === 'localConfig_v2' ? savedState() : (stored.get(key) ?? null)),
       setItem: (key: string, value: string) => {
         stored.set(key, value)
       },
-    },
+    }),
   }
 
   const saved = Object.keys(page).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const)

@@ -428,7 +428,8 @@ const cutOff = (tab: IFakeTab): IFakeTab => {
 }
 
 // The page globals the page function reads, from the tab whose command runs: its address, and its storage, which holds
-// Slack's saved client state for the account it is signed in as and no activity session.
+// Slack's saved client state for the account it is signed in as and no activity session, and is frozen with no setItem,
+// so any write fails the command.
 before(() => {
   const page = {
     location: {
@@ -436,7 +437,7 @@ before(() => {
         return `/client/${shown().account.teamId}/C0EXAMPLE1`
       },
     },
-    localStorage: {
+    localStorage: Object.freeze({
       getItem: (key: string) => {
         const { account } = shown()
 
@@ -449,7 +450,7 @@ before(() => {
 
         return key === 'localConfig_v2' ? JSON.stringify({ teams: { [account.teamId]: saved } }) : null
       },
-    },
+    }),
   }
 
   for (const [name, value] of Object.entries(page)) {

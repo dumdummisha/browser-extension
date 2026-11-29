@@ -38,14 +38,13 @@ interface IFakeRelay {
   readonly answer: () => Promise<unknown>
 }
 
-// A Slack tab: the document it shows, the account its page is signed in as, the activity sessions a page command
-// records there, the relay of the running load of the extension in that document (null for none), and how an
-// injection of a new relay goes, at once unless a test holds it or fails it.
+// A Slack tab: the document it shows, the account its page is signed in as, the relay of the running load of the
+// extension in that document (null for none), and how an injection of a new relay goes, at once unless a test holds it
+// or fails it.
 interface IFakeTab {
   readonly id: number
   documentId: string
   account: IAccount
-  readonly storage: Map<string, string>
   relay: IFakeRelay | null
   injectRelay: () => Promise<void>
 }
@@ -261,7 +260,6 @@ const slackTab = (id: number, account: IAccount = { teamId: `T0DISPATCH${id}`, u
     id,
     documentId: `DOC-${id}`,
     account,
-    storage: new Map(),
     relay: relayWith({ [API_ORIGIN]: clientQuery(account) }),
     injectRelay: () => {
       tab.relay = relayWith({ [API_ORIGIN]: clientQuery(account) })
@@ -430,7 +428,7 @@ const cutOff = (tab: IFakeTab): IFakeTab => {
 }
 
 // The page globals the page function reads, from the tab whose command runs: its address, and its storage, which holds
-// Slack's saved client state for the account it is signed in as beside the activity sessions a command records.
+// Slack's saved client state for the account it is signed in as and no activity session.
 before(() => {
   const page = {
     location: {
@@ -440,7 +438,7 @@ before(() => {
     },
     localStorage: {
       getItem: (key: string) => {
-        const { account, storage } = shown()
+        const { account } = shown()
 
         const saved = {
           name: 'Example',
@@ -449,12 +447,7 @@ before(() => {
           url: `${API_ORIGIN}/`,
         }
 
-        return key === 'localConfig_v2'
-          ? JSON.stringify({ teams: { [account.teamId]: saved } })
-          : (storage.get(key) ?? null)
-      },
-      setItem: (key: string, value: string) => {
-        shown().storage.set(key, value)
+        return key === 'localConfig_v2' ? JSON.stringify({ teams: { [account.teamId]: saved } }) : null
       },
     },
   }

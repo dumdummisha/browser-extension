@@ -14,7 +14,8 @@ export type SlackPageCommand =
       readonly params: Readonly<Record<string, string>>
       // The query the call goes out with, by the origin of the workspace API it belongs to: the borrowed fields of the
       // page client's latest call to that API, as the page's observer kept them (client-query-keeper.ts), with the
-      // call's own request id. The page sends it with the page's own active activity session in _x_csid (callSlack).
+      // call's own request id. The page sends it with the page's own active activity session in _x_csid, or with no
+      // _x_csid while none is active (callSlack).
       readonly queries: Readonly<Record<string, string>>
       readonly deadline: number
     }

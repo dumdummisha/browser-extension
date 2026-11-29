@@ -179,21 +179,32 @@ export class InputControlService {
   }
 }
 
+// An executable directly in an app bundle's Contents/MacOS folder is that app's.
+const APP_BUNDLE_EXECUTABLE = /\/(?<bundleName>[^/]+)\.app\/Contents\/MacOS\/[^/]+$/u
+
+// The grants belong to the program running this tool server: the app whose bundle holds the executable, named by its
+// bundle, or else the executable itself. The check never asks macOS to prompt, so the message says where to grant.
+export const missingGrantsError = (execPath: string, error: unknown): PluginError => {
+  const bundleName = APP_BUNDLE_EXECUTABLE.exec(execPath)?.groups?.bundleName
+  const program = bundleName === undefined ? `${execPath}, the executable` : `${bundleName}, the app`
+  const detail = error instanceof Error ? ` (${error.message})` : ''
+
+  return new PluginError(
+    `Could not start input control. Mouse and keyboard control need two macOS permissions for ${program} running ` +
+      'this tool server: Accessibility and Screen Recording. macOS may not ask for them on its own. Grant both in ' +
+      'System Settings > Privacy & Security, under Accessibility and under Screen & System Audio Recording, adding ' +
+      'it with + if it is not listed. A tool server that is already running may not see the grants until it starts ' +
+      `again.${detail}`,
+    'FORBIDDEN',
+    error
+  )
+}
+
 // Both permissions up front: requesting only input would let a capture fail later in the session.
 const createSession = async (): Promise<Session> => {
   try {
     return await Session.create({ requireInputPermission: true, requireCapturePermission: true })
   } catch (error) {
-    const detail = error instanceof Error ? ` (${error.message})` : ''
-
-    throw new PluginError(
-      'Could not start input control. macOS requires two permissions for the app that runs this tool server (the ' +
-        'terminal, editor or desktop app running Claude Code or OpenCode): ' +
-        'Accessibility (for mouse/keyboard control) and Screen Recording (for screenshots). ' +
-        'Grant both in System Settings > Privacy & Security > Accessibility and > Screen Recording, ' +
-        `then fully quit and reopen that app so the permissions take effect.${detail}`,
-      'FORBIDDEN',
-      error
-    )
+    throw missingGrantsError(process.execPath, error)
   }
 }

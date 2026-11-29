@@ -15,7 +15,9 @@ export const createSelectOptionTool = (browser: BrowserControlService): IToolDef
     "Choose an option in a native <select> dropdown of a page in the user's browser; tab_read lists its options. " +
     'The macOS popup of a native select cannot be driven reliably by the mouse, so this sets the option the way the ' +
     'page would and fires its input and change events. Custom dropdowns built from other elements are not native ' +
-    'selects: open them with tab_click and click the option. Returns what changed on screen.',
+    'selects: open them with tab_click and click the option. Returns what changed on screen. Requires ' +
+    "Accessibility and Screen Recording permissions only when the change starts a download that waits in the browser's " +
+    'save dialog, which the real keyboard accepts.',
   input,
   execute: async ({ ref, option, tabId }) => {
     const { label, action } = await browser.selectOption(tabId, ref, option)

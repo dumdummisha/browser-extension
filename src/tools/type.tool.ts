@@ -45,7 +45,7 @@ export const createTypeTool = (browser: BrowserControlService): IToolDefinition<
     'reacts as it would to the user. With a ref it returns the value the field holds afterwards (hidden for ' +
     'passwords), or with submit what changed on screen; without one it always returns what changed on screen. ' +
     "Take the field's ref from tab_read. For several fields at once use tab_fill; for a " +
-    'native select dropdown use tab_select_option.',
+    'native select dropdown use tab_select_option. Requires Accessibility and Screen Recording permissions.',
   input,
   execute: async ({ ref, text, tabId, clear, submit: isSubmitting = false }) => {
     if (ref === undefined && clear === true) {

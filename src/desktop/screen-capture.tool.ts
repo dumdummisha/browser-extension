@@ -12,7 +12,7 @@ export const createScreenCaptureTool = (inputControl: InputControlService): IToo
     'current screen and decide what to do. This is your eyes: call it to inspect the UI before acting with ' +
     'macos_mouse_move/macos_mouse_click, dividing the pixel coordinates you read off it by the reported scale to ' +
     'get logical points. Inside the browser, prefer the tab_* tools, which target page elements exactly. Requires ' +
-    'Screen Recording and Accessibility permissions (the shared input session grants both up front).',
+    'Accessibility and Screen Recording permissions because it reuses the shared input session.',
   input,
   execute: async () => {
     const { path, width, height, monitor } = await inputControl.captureScreen()

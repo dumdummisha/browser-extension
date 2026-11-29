@@ -93,8 +93,15 @@ describe('[host] Installer - extension folder', () => {
     // Assert
     assert.equal(run.status, 0, run.stderr)
     assert.notEqual(id, PACKAGE_EXTENSION_ID)
-    assert.ok(run.stdout.includes(`press Return and click Select:\n  ${folder}\n`), run.stdout)
-    assert.ok(run.stdout.includes(`Its id must be ${id}.`), run.stdout)
+    assert.ok(
+      run.stdout.endsWith(
+        '\nLoad the extension once: open brave://extensions (or chrome://extensions), turn on Developer mode and ' +
+          'click "Load unpacked". In the folder picker press Cmd+Shift+G, paste this folder\'s path, press Return and ' +
+          `click Select:\n  ${folder}\nLoad it from this folder and not from a copy, because a copy does not update. ` +
+          `Its id must be ${id}. Reload any Slack tab that was open.\n`
+      ),
+      run.stdout
+    )
 
     const hostsDir = join(home, 'Library', 'Application Support', 'Google', 'Chrome', 'NativeMessagingHosts')
     const registered: unknown = JSON.parse(await readFile(join(hostsDir, `${NATIVE_HOST_NAME}.json`), 'utf8'))

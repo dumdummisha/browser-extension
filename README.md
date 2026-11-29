@@ -82,13 +82,14 @@ The browser tools also need the extension and its native host: see [Install from
 
 The tools that move the mouse, press keys or capture the screen need two macOS permissions: Accessibility and Screen Recording (Screen & System Audio Recording on recent macOS). Input fails without either.
 
-| Tools                                                                                                                                                 | Needs                                                                                |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `tab_click`, `tab_drag`, `tab_type`, `tab_fill`, `tab_press`, `tab_scroll`, every `macos_mouse_*` and `macos_keyboard_*` tool, `macos_screen_capture` | Both permissions                                                                     |
-| `tab_select_option`                                                                                                                                   | Both, only when the change starts a download that waits in the browser's save dialog |
-| Every other `tab_*` tool, `macos_list_apps`, `macos_focus_app`                                                                                        | Nothing                                                                              |
+| Tools                                                                                                                                     | Needs                                                                                |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `tab_click`, `tab_drag`, `tab_type`, `tab_press`, `tab_scroll`, every `macos_mouse_*` and `macos_keyboard_*` tool, `macos_screen_capture` | Both permissions                                                                     |
+| `tab_fill`                                                                                                                                | Both, only when it types into a text field or clicks `submitRef`                     |
+| `tab_select_option`                                                                                                                       | Both, only when the change starts a download that waits in the browser's save dialog |
+| Every other `tab_*` tool, `macos_list_apps`, `macos_focus_app`                                                                            | Nothing                                                                              |
 
-Grant both to the app that runs Claude Code or OpenCode: the terminal, the editor whose terminal you use, or the desktop app. In System Settings > Privacy & Security, turn the app on in each list, or add it with + if it is missing. Then quit the app completely and open it again, because a running app keeps failing until it restarts.
+Grant both to the program that runs the server. When the server runs inside an app bundle, as in the Misha app, that program is the app; otherwise it is the executable itself, such as `node`. A tool that fails for a missing grant names the program in its error. macOS may not ask for the grants on its own, so turn the program on in System Settings > Privacy & Security, under Accessibility and under Screen & System Audio Recording, or add it with + if it is not listed. A server that is already running may not see the grants until it starts again.
 
 ## Install from source
 

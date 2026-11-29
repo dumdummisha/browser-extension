@@ -19,7 +19,7 @@ const input = z.object({
 export const createMouseScrollTool = (inputControl: InputControlService): IToolDefinition<typeof input> => ({
   description:
     'macOS only. Scroll at the current cursor position. Vertical amount is required (positive up, negative ' +
-    'down); horizontal is optional. Defaults to line units. Requires Accessibility permission.',
+    'down); horizontal is optional. Defaults to line units. Requires Accessibility and Screen Recording permissions.',
   input,
   execute: async ({ amount, unit = 'lines', horizontal = 0 }) => {
     await inputControl.scroll(amount, unit, horizontal)

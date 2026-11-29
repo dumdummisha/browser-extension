@@ -22,7 +22,7 @@ export const createKeyboardPressTool = (inputControl: InputControlService): IToo
   description:
     'macOS only. Press a single named key, optionally as a shortcut chord with modifiers. Use for keys that ' +
     'are not text (Enter, Tab, Escape, arrows, function keys) and for shortcuts like Cmd+S or Cmd+Shift+P. To ' +
-    'type words or symbols, use macos_keyboard_type instead. Requires Accessibility permission.',
+    'type words or symbols, use macos_keyboard_type instead. Requires Accessibility and Screen Recording permissions.',
   input,
   execute: async ({ key, modifiers = [] }) => {
     await inputControl.pressKey(key, modifiers)

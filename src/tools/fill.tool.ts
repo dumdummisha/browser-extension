@@ -35,7 +35,9 @@ export const createFillTool = (browser: BrowserControlService): IToolDefinition<
     "Fill several fields of a form in the user's browser in one call, the way tab_type and tab_select_option do one " +
     'each: text fields are clicked, cleared and typed into with the real keyboard, native selects are set. Then, ' +
     'with submitRef, the submit button is clicked with the real mouse. Returns what each field holds and what ' +
-    'changed on screen after the submit. Stops at the first field that fails.',
+    'changed on screen after the submit. Stops at the first field that fails. Requires Accessibility and Screen ' +
+    'Recording permissions when it types into a text field or clicks submitRef; setting native selects alone ' +
+    'needs neither.',
   input,
   execute: async ({ fields, submitRef, tabId }) => {
     for (const { ref, text, option } of fields) {

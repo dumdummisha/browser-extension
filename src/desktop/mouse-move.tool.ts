@@ -15,7 +15,7 @@ export const createMouseMoveTool = (inputControl: InputControlService): IToolDef
   description:
     'macOS only. Move the mouse cursor to an absolute position in logical coordinates (macOS points, ' +
     'top-left origin), read off macos_screen_capture or macos_mouse_current_position. Inside the browser, ' +
-    'tab_click targets page elements exactly instead. Requires Accessibility permission.',
+    'tab_click targets page elements exactly instead. Requires Accessibility and Screen Recording permissions.',
   input,
   execute: async ({ x, y, smooth: isSmooth = true }) => {
     await inputControl.moveMouse({ x, y }, isSmooth)

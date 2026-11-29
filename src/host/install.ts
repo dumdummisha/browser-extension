@@ -77,11 +77,13 @@ writeLauncher()
 registerHost(id)
 
 // The "Load unpacked" picker is an NSOpenPanel whose treatsFilePackagesAsDirectories Chromium leaves at its default,
-// off (components/remote_cocoa/app_shim/select_file_dialog_bridge.mm), so the user cannot browse into an app there.
+// off (components/remote_cocoa/app_shim/select_file_dialog_bridge.mm), so the user cannot browse into an app there and
+// goes to the folder by its path. A copy of the folder loads as well, since the id comes from the manifest's key, but
+// it never updates with the folder.
 process.stdout.write(
   `\nLoad the extension once: open brave://extensions (or chrome://extensions), turn on Developer mode and click ` +
-    `"Load unpacked". In the folder picker press Cmd+Shift+G, paste this folder, press Return and click Select:\n` +
-    `  ${extensionFolder}\n` +
-    `The picker shows an app as a single item it will not open, so for a folder inside an app use Cmd+Shift+G as ` +
-    `above or drag the folder from Finder onto the picker. Its id must be ${id}. Reload any Slack tab that was open.\n`
+    `"Load unpacked". In the folder picker press Cmd+Shift+G, paste this folder's path, press Return and click ` +
+    `Select:\n  ${extensionFolder}\n` +
+    `Load it from this folder and not from a copy, because a copy does not update. Its id must be ${id}. Reload any ` +
+    `Slack tab that was open.\n`
 )

@@ -60,7 +60,7 @@ export const createMouseDragTool = (inputControl: InputControlService): IToolDef
     'coordinates, and release. Use for sliders, selections, resizing, drawing and drag-and-drop, optionally through ' +
     'waypoints, with modifiers held, and with pauses after the press and before the release. Position the cursor at ' +
     'the drag start first (macos_mouse_move). Inside a browser tab, tab_drag targets page elements exactly instead. ' +
-    'Requires Accessibility permission.',
+    'Requires Accessibility and Screen Recording permissions.',
   input,
   execute: async ({ x, y, button = 'left', path = [], modifiers = [], holdMs, dwellMs }) => {
     await inputControl.drag({

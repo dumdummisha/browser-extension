@@ -22,7 +22,7 @@ A leg that cannot agree carries no traffic. That covers another revision, a hell
 
 ## The Slack transport in the page
 
-In a signed-in Slack tab the extension reads new messages from the page's own socket. It makes allowlisted Web API calls, downloads and uploads with the session Slack's web client already has. Each call carries the query of the client's own latest Web API call, which the page's observer keeps from the page's resource timing. It also carries the id of an activity session the extension records there, as the client does while someone uses the tab.
+In a signed-in Slack tab the extension reads new messages from the page's own socket. It makes allowlisted Web API calls, downloads and uploads with the session Slack's web client already has. Each call carries the query of the client's own latest Web API call, which the page's observer keeps from the page's resource timing. It also carries the id of the activity session Slack's web client has active in that page, or none while none is active, as the client's own calls do.
 
 Requests go out one at a time per workspace, a random 0.5 to 2 seconds apart, and none is handed to the page once its caller gave up. The extension checks each kind of request against the client's own and reports differences by name in its status. It uses the session token only inside the page and does not return it.
 

@@ -146,8 +146,7 @@ const PAGE_FAILURE_TEXT: Readonly<Record<SlackPageFailure, string>> = {
   'no-client-query':
     "Misha hasn't seen Slack in this tab make a request to this workspace yet. Wait for Slack to finish loading, then try again.",
   'activity-session-unreadable':
-    "Slack's own client would fail on its saved activity sessions for the workspace, or lose the session it records, so nothing was sent",
-  'activity-session-unsaved': "The page's storage refused Slack's activity session, so nothing was sent",
+    "Slack's own client would fail on its saved activity sessions for the workspace, so nothing was sent",
   'deadline-passed': "The caller's deadline passed before the request went out, so nothing was sent",
   'api-unreachable': "Slack's Web API could not be reached",
   'api-refused': "Slack's Web API refused the call",

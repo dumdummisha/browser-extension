@@ -61,17 +61,21 @@ interface IPendingRequest {
 }
 
 // Where the check of an operation stands: the client's latest request while Misha has sent none (reference), Misha's
-// first request while the client has sent none (waiting), or the result, which no later request changes (checked).
+// first request while the client has sent none (waiting), or Misha's first request with its result against the
+// client's latest request (checked), which a later client request changes until one matches.
 type OperationCheck =
   | { readonly state: 'reference'; readonly client: IRequestShape }
   | { readonly state: 'waiting'; readonly misha: IRequestShape }
-  | { readonly state: 'checked'; readonly parity: OperationParity }
+  | { readonly state: 'checked'; readonly misha: IRequestShape; readonly parity: OperationParity }
 
 // What Slack's client sends from its own pages, as the service worker observes it, beside Misha's requests, which run
-// in the same pages, for the transport check: the client's latest request of each operation is its reference, and
-// Misha's first request of each operation since the service worker started is compared with it once, as soon as both
-// are known. The result per operation is a status of names only (protocol slack.ts OperationParitySchema). The query
-// a call of Misha's borrows comes from the page's own observer, not from here (client-query-keeper.ts).
+// in the same pages, for the transport check: Misha's first request of each operation since the service worker started
+// is kept and compared with the client's latest request of that operation, and again with each later one, until one
+// matches. A match settles the check for good; until then the result is the comparison with the client's latest
+// request. So matches means Misha's request equals one request the client was seen to send, not that every request of
+// the client's is like it. The result per operation is a status of names only (protocol slack.ts
+// OperationParitySchema). The query a call of Misha's borrows comes from the page's own observer, not from here
+// (client-query-keeper.ts).
 // A request is Misha's when it carries the key of a command of Misha's running in that same page. A command whose
 // request cannot be told apart (a second request carried its key, whether or not either sent its headers, or it did
 // not reach Slack while one did) supplies no shape: neither those requests nor the command count as the client's or as
@@ -173,12 +177,10 @@ export class SlackClientObserver {
   // The check per operation Misha sent, in the operations' order: unchecked while the client has not sent it.
   public parity(): OperationParity[] {
     return [...this.checks]
-      .flatMap(([operation, check]): OperationParity[] => {
-        if (check.state === 'reference') {
-          return []
-        }
+      .flatMap(([operation, check]) => {
+        const reported = this.reportedOf(operation, check)
 
-        return [check.state === 'waiting' ? { operation, state: 'unchecked' } : check.parity]
+        return reported === null ? [] : [reported]
       })
       .toSorted((first, second) => (first.operation < second.operation ? -1 : 1))
   }
@@ -207,16 +209,16 @@ export class SlackClientObserver {
 
   private clientSent(client: IRequestShape): void {
     const check = this.checks.get(client.operation)
-    if (check?.state === 'checked') {
+    if (check?.state === 'checked' && check.parity.state === 'matches') {
       return
     }
 
-    if (check?.state === 'waiting') {
-      this.check(client, check.misha)
+    if (check === undefined || check.state === 'reference') {
+      this.checks.set(client.operation, { state: 'reference', client })
       return
     }
 
-    this.checks.set(client.operation, { state: 'reference', client })
+    this.check(client, check.misha)
   }
 
   private mishaSent(misha: IRequestShape): void {
@@ -233,7 +235,25 @@ export class SlackClientObserver {
   }
 
   private check(client: IRequestShape, misha: IRequestShape): void {
-    this.checks.set(misha.operation, { state: 'checked', parity: parityOf(client, misha) })
-    this.onChange()
+    const { operation } = misha
+    const before = this.checks.get(operation)
+    const reportedBefore = before === undefined ? null : this.reportedOf(operation, before)
+    const parity = parityOf(client, misha)
+
+    this.checks.set(operation, { state: 'checked', misha, parity })
+
+    // parityOf builds a result's fields and differences in a fixed order, so equal results serialize alike.
+    if (JSON.stringify(parity) !== JSON.stringify(reportedBefore)) {
+      this.onChange()
+    }
+  }
+
+  // What parity() reports for an operation's check: nothing while Misha has not sent the operation.
+  private reportedOf(operation: SlackOperation, check: OperationCheck): OperationParity | null {
+    if (check.state === 'reference') {
+      return null
+    }
+
+    return check.state === 'waiting' ? { operation, state: 'unchecked' } : check.parity
   }
 }

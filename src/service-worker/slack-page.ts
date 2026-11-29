@@ -14,7 +14,8 @@ export type SlackPageCommand =
       readonly params: Readonly<Record<string, string>>
       // The query the call goes out with, by the origin of the workspace API it belongs to: the borrowed fields of the
       // page client's latest call to that API, as the page's observer kept them (client-query-keeper.ts), with the
-      // call's own request id. The page sends it with the activity session it records in _x_csid (callSlack).
+      // call's own request id. The page sends it with the page's own active activity session in _x_csid, or with no
+      // _x_csid while none is active (callSlack).
       readonly queries: Readonly<Record<string, string>>
       readonly deadline: number
     }
@@ -35,8 +36,7 @@ export type SlackPageCommand =
 // - no-client-query: the page's observer has seen no Web API call of its client to the workspace's API since the page
 //   loaded, or the query it holds has no workspace route (slack_route)
 // - activity-session-unreadable: Slack's client itself would throw on the workspace's stored activity sessions while
-//   recording activity or reading the session to send, or its write would lose the session it records
-// - activity-session-unsaved: the page's localStorage refused the activity session the command recorded
+//   reading the session to send
 // - deadline-passed: the caller's deadline passed before the request went out, so nothing was sent
 // - api-unreachable, api-refused, api-no-answer: a Web API call got no response, an HTTP status other than 2xx, or no
 //   JSON object with a boolean ok
@@ -50,7 +50,6 @@ const SLACK_PAGE_FAILURES = [
   'no-api-address',
   'no-client-query',
   'activity-session-unreadable',
-  'activity-session-unsaved',
   'deadline-passed',
   'api-unreachable',
   'api-refused',
@@ -101,7 +100,6 @@ const UNSENT_FAILURES: ReadonlySet<SlackPageFailure> = new Set([
   'no-api-address',
   'no-client-query',
   'activity-session-unreadable',
-  'activity-session-unsaved',
   'deadline-passed',
 ])
 
@@ -128,10 +126,8 @@ export const isAnsweredBySlack = (result: SlackPageResult): boolean =>
 // token is read here for the request the command makes and never leaves: the function answers only ids, Slack's
 // answers, file bytes and whether an upload took. It posts the token, with the browser's cookies, only to the
 // workspace's https address on Slack's own domain, and follows no redirect with it, since the saved state is the page's
-// to change. The one thing it writes in the page is Slack's own activity session for the workspace, in the page's
-// localStorage, right before each Web API call (callSlack). An error could quote what the page holds (a JSON parser
-// quotes the text it failed on), so none leaves the function: a command that fails answers failed with a fixed code
-// (SLACK_PAGE_FAILURES).
+// to change. It writes nothing in the page. An error could quote what the page holds (a JSON parser quotes the text it
+// failed on), so none leaves the function: a command that fails answers failed with a fixed code (SLACK_PAGE_FAILURES).
 export const runSlackPageCommand = async (command: SlackPageCommand): Promise<SlackPageResult> => {
   // A failure the function names itself; any other error becomes uncaught.
   class PageFailure extends Error {
@@ -151,19 +147,9 @@ export const runSlackPageCommand = async (command: SlackPageCommand): Promise<Sl
   // - ACTIVITY_SESSION_PREFIX: the localStorage key of a workspace's sessions, before its session key (getSessions).
   // - SESSION_ACTIVE_MS: a session is active while not ended and less than this since its last activity
   //   (isSessionActive, 6e4).
-  // - SESSION_STALE_MS: a session whose last activity is more than this ago is pruned (pruneStaleSessionsObject, 864e5).
-  // - SESSION_DEFINITION_VERSION: the definitionVersion a new session records. The client records 2 only inside
-  //   Slack's desktop app, known by its user agent (isSessionDefinitionV2, isDesktopApp), and the page this runs in is a
-  //   browser tab.
-  // - SESSION_ID_ALPHABET and SESSION_ID_RANDOM_LENGTH: a session id is that many random characters of the alphabet,
-  //   then one more (makeSessionId).
   const ENTERPRISE_ID = /^E[A-Z0-9]{8,}$/u
   const ACTIVITY_SESSION_PREFIX = 'activitySession_'
   const SESSION_ACTIVE_MS = 60_000
-  const SESSION_STALE_MS = 86_400_000
-  const SESSION_DEFINITION_VERSION = 1
-  const SESSION_ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
-  const SESSION_ID_RANDOM_LENGTH = 10
   // The query field generateQueryString writes the active session's id in, and the field it writes it right before.
   const SESSION_FIELD = '_x_csid'
   const ROUTE_FIELD = 'slack_route'
@@ -186,7 +172,6 @@ export const runSlackPageCommand = async (command: SlackPageCommand): Promise<Sl
   // JSON holds, so the command takes the same steps on the same values instead of predicting their outcome. The
   // helpers below are JavaScript's operations on a value parsed from JSON, which holds no function or symbol:
   // - propertyOf: reading value[name], which throws on null and undefined and reads a primitive's wrapper
-  // - assignProperty: strict-mode target[name] = value, which throws for a target that is no object
   // - primitiveOf: the primitive an operator converts a value to; for an object or array parsed from JSON both the
   //   number and the string hint reach its toString (its valueOf returns itself), which String calls, and which throws
   //   where the operator throws (an own toString and valueOf that cannot be called)
@@ -200,14 +185,6 @@ export const runSlackPageCommand = async (command: SlackPageCommand): Promise<Sl
     const property: unknown = Reflect.get(Object(value), name)
 
     return property
-  }
-
-  const assignProperty = (target: unknown, name: string, value: unknown): void => {
-    if (!isRecord(target)) {
-      throw new TypeError('A property was assigned to a value that is no object')
-    }
-
-    target[name] = value
   }
 
   const primitiveOf = (value: unknown): unknown => (isRecord(value) ? String(value) : value)
@@ -317,33 +294,6 @@ export const runSlackPageCommand = async (command: SlackPageCommand): Promise<Sl
         return order === 0 ? first.index - second.index : order
       })[0]?.value
 
-  // pruneStaleSessionsObject: every own key whose value is truthy and whose last activity, as subtraction converts it
-  // (Number), is more than SESSION_STALE_MS before the time it reads when it starts. A primitive's entries (a string's
-  // characters) have no last activity, so nothing of one is pruned.
-  const pruneStaleSessions = (sessions: unknown): void => {
-    const now = Date.now()
-
-    if (!isRecord(sessions)) {
-      return
-    }
-
-    for (const name of Object.keys(sessions)) {
-      const session = sessions[name]
-      if (Boolean(session) && now - Number(propertyOf(session, 'lastActivity')) > SESSION_STALE_MS) {
-        Reflect.deleteProperty(sessions, name)
-      }
-    }
-  }
-
-  // A new session id (makeSessionId), from Math.random as the client draws it. The client masks the last character's
-  // index with 60, which for an index below 64 rounds it down to a multiple of 4, as written here.
-  const newSessionId = (): string => {
-    const randomIndex = (): number => Math.floor(SESSION_ID_ALPHABET.length * Math.random())
-    const random = Array.from({ length: SESSION_ID_RANDOM_LENGTH }, () => SESSION_ID_ALPHABET.charAt(randomIndex()))
-
-    return `${random.join('')}${SESSION_ID_ALPHABET.charAt(4 * Math.floor(randomIndex() / 4))}`
-  }
-
   // The key a workspace's sessions are stored under (getActivitySessionKey): its enterprise id when it belongs to an
   // Enterprise Grid, else its team id. The client takes the enterprise id from the path when the path names an
   // enterprise, else from the saved team's enterprise_id (getGantryBootId).
@@ -412,65 +362,15 @@ export const runSlackPageCommand = async (command: SlackPageCommand): Promise<Sl
 
     // Slack's client sends a Web API call with _x_csid, the id of the page's active activity session, only while one is
     // active (generateQueryString, given getActiveSession's session), and starts or extends a session only on a user's
-    // input while its window has focus (listenForUserEvents). A tab Misha acts in is not one its owner has in focus, so
-    // right before each call the command records activity as the client does on input, then reads the session to send
-    // as the client's API path does, and answers its _x_csid value as generateQueryString writes it
-    // (encodeURIComponent): null when that session's id is falsy, or when no session is active, for which it writes none.
-    // A step the client itself would throw on fails the command with activity-session-unreadable, as does a recorded
-    // session the write loses (a new session named on an array, which JSON.stringify drops), since the id would name a
-    // session the client never reads.
-    const recordedSessionId = (): string | null => {
+    // input while its window has focus (listenForUserEvents). So right before each call the command reads the session
+    // to send as the client's API path does, and answers its _x_csid value as generateQueryString writes it
+    // (encodeURIComponent): null when that session's id is falsy, or when no session is active, for which it writes
+    // none. A read the client itself would throw on fails the command with activity-session-unreadable.
+    const activeSessionId = (): string | null => {
       const storageKey = `${ACTIVITY_SESSION_PREFIX}${activitySessionKeyOf(teamId, team.enterprise_id)}`
-      let written: string
-      let recorded: string
 
       try {
-        // recordSessionActivity: extend the active session the selected session's id names (a[i.id].lastActivity = n),
-        // or add a new one under its id with the client's fields in the client's order; then prune, then save.
-        const now = Date.now()
-        const sessions = storedSessions(localStorage.getItem(storageKey))
-        const active = activeSessionOf(sessions, now)
-        let session: unknown
-
-        if (active === undefined) {
-          const created = {
-            id: newSessionId(),
-            startTime: now,
-            lastActivity: now,
-            lastLogged: null,
-            definitionVersion: SESSION_DEFINITION_VERSION,
-          }
-          assignProperty(sessions, created.id, created)
-          session = created
-        } else {
-          session = propertyOf(sessions, String(propertyOf(active, 'id')))
-          assignProperty(session, 'lastActivity', now)
-        }
-
-        pruneStaleSessions(sessions)
-        written = JSON.stringify(sessions)
-        recorded = JSON.stringify(session)
-      } catch {
-        throw new PageFailure('activity-session-unreadable')
-      }
-
-      // setSessions. When localStorage refuses the write, the client keeps the sessions in its own memory, which this
-      // function cannot reach, so the id would name a session the client does not hold.
-      try {
-        localStorage.setItem(storageKey, written)
-      } catch {
-        throw new PageFailure('activity-session-unsaved')
-      }
-
-      try {
-        // getActiveSession on what is stored now, read again, as the client's API path reads it.
-        const stored = storedSessions(localStorage.getItem(storageKey))
-        const isRecordedKept = collectionValues(stored).some((value) => JSON.stringify(value) === recorded)
-        if (!isRecordedKept) {
-          throw new TypeError('The write lost the recorded session')
-        }
-
-        const session = activeSessionOf(stored, Date.now())
+        const session = activeSessionOf(storedSessions(localStorage.getItem(storageKey)), Date.now())
         const id = session === undefined ? undefined : propertyOf(session, 'id')
         const isIdWritten = Boolean(id)
 
@@ -484,8 +384,8 @@ export const runSlackPageCommand = async (command: SlackPageCommand): Promise<Sl
     // and Slack answers a call with cookies with credentialed CORS (the page's origin, allow-credentials) only when it
     // carries that query; without it the answer is "*", which a call with cookies cannot read. So a call goes out with
     // the query this page's observer kept from its client's latest call to the workspace's API, with the session the
-    // client's read gives after the activity is recorded in _x_csid (none for no session or a falsy id), right before
-    // slack_route where generateQueryString writes it. A borrowed _x_csid, the session the client had when it made the
+    // client's read gives in _x_csid (none for no session or a falsy id), right before slack_route where
+    // generateQueryString writes it. A borrowed _x_csid, the session the client had when it made the
     // call the query came from, gives way to it. The borrowed fields were serialized by URLSearchParams
     // (borrowed-query.ts borrowedQueryString), so serializing them again keeps them as they were.
     // Slack answers 200 with ok false for its own errors; anything else (another status, no JSON, no ok) is no answer.
@@ -505,7 +405,7 @@ export const runSlackPageCommand = async (command: SlackPageCommand): Promise<Sl
         throw new PageFailure('no-client-query')
       }
 
-      const sessionId = recordedSessionId()
+      const sessionId = activeSessionId()
       const url = new URL(method, apiUrl)
 
       url.search = [

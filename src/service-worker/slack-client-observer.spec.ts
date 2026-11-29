@@ -121,7 +121,7 @@ const mishaSent = (
 }
 
 describe('[service-worker] Slack client observer - transport check', () => {
-  it("should report an operation unchecked until the client sends it, then check Misha's first request once", () => {
+  it("should report an operation unchecked until the client sends it, then check Misha's first request", () => {
     // Arrange
     const { observer, changes } = observe()
     mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
@@ -391,6 +391,163 @@ describe('[service-worker] Slack client observer - transport check', () => {
         ],
       },
     ])
+  })
+})
+
+describe('[service-worker] Slack client observer - a difference that settles', () => {
+  // A client chat.postMessage whose query lacks the fields named, standing for a request the client sends in another
+  // of its states.
+  const clientPostWithout = (requestId: string, ...names: string[]): IStartedRequest => {
+    const url = new URL(clientPost('').url)
+    names.forEach((name) => url.searchParams.delete(name))
+
+    return clientPost(requestId, { url: url.href })
+  }
+
+  const CSID_EXTRA = {
+    operation: 'chat.postMessage',
+    state: 'differs',
+    differences: [{ part: 'query', name: '_x_csid', kind: 'extra' }],
+  }
+
+  it("should settle a differing operation as matching once a later client request matches Misha's first request", () => {
+    // Arrange
+    const { observer, changes } = observe()
+    sent(observer, clientPostWithout('client-1', '_x_csid'))
+    mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
+    const differing = observer.parity()
+
+    // Act
+    sent(observer, clientPost('client-2'))
+
+    // Assert
+    assert.deepEqual(
+      [differing, observer.parity(), changes()],
+      [[CSID_EXTRA], [{ operation: 'chat.postMessage', state: 'matches' }], 2]
+    )
+  })
+
+  it("should keep reporting the differences against the client's latest request while none matches", () => {
+    // Arrange
+    const { observer, changes } = observe()
+    sent(observer, clientPostWithout('client-1', '_x_csid'))
+    mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
+
+    // Act
+    sent(observer, clientPostWithout('client-2', '_x_csid', '_x_num_retries'))
+    const latest = observer.parity()
+    sent(observer, clientPostWithout('client-3', '_x_csid', '_x_num_retries'))
+
+    // Assert
+    assert.deepEqual(latest, [
+      {
+        operation: 'chat.postMessage',
+        state: 'differs',
+        differences: [
+          { part: 'query', name: '_x_csid', kind: 'extra' },
+          { part: 'query', name: '_x_num_retries', kind: 'extra' },
+        ],
+      },
+    ])
+
+    assert.deepEqual([observer.parity(), changes()], [latest, 2])
+  })
+
+  it("should keep comparing with Misha's first request, whatever Misha sends later", () => {
+    // Arrange
+    const { observer, changes } = observe()
+    sent(observer, clientPostWithout('client-1', '_x_csid'))
+    mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
+    const later = 'b2c3d4e5-1794900004.000'
+
+    // Act
+    mishaSent(
+      observer,
+      mishaPost('misha-2', {
+        url: `${API_ORIGIN}/api/chat.postMessage?_x_id=${later}&slack_route=T0EXAMPLE1&_x_num_retries=0`,
+      }),
+      { key: later, isKeyUnique: true }
+    )
+
+    sent(observer, clientPostWithout('client-2', '_x_csid'))
+
+    // Assert - the client's latest request equals Misha's later one, so keeping that one would report a match
+    assert.deepEqual([observer.parity(), changes()], [[CSID_EXTRA], 1])
+  })
+
+  it("should settle as matching when Misha sent first and the client's first request differs", () => {
+    // Arrange
+    const { observer, changes } = observe()
+    mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
+    sent(observer, clientPostWithout('client-1', '_x_csid'))
+    const differing = observer.parity()
+
+    // Act
+    sent(observer, clientPost('client-2'))
+
+    // Assert
+    assert.deepEqual(
+      [differing, observer.parity(), changes()],
+      [[CSID_EXTRA], [{ operation: 'chat.postMessage', state: 'matches' }], 3]
+    )
+  })
+
+  it('should keep the checks of two operations apart while their requests interleave', () => {
+    // Arrange
+    const { observer } = observe()
+    sent(observer, clientPostWithout('client-1', '_x_csid'))
+    mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
+    mishaSent(observer, fileGet('misha-2'), MISHA_FILE)
+
+    // Act
+    sent(observer, fileGet('client-2', 'https://files.slack.com/files-pri/T0EXAMPLE1-F0OTHER001/other.png'))
+    const downloadSettled = observer.parity()
+    sent(observer, clientPost('client-3'))
+
+    // Assert
+    assert.deepEqual(downloadSettled, [CSID_EXTRA, { operation: 'download', state: 'matches' }])
+
+    assert.deepEqual(observer.parity(), [
+      { operation: 'chat.postMessage', state: 'matches' },
+      { operation: 'download', state: 'matches' },
+    ])
+  })
+
+  it('should not reopen a settled match when a later client request differs', () => {
+    // Arrange
+    const { observer, changes } = observe()
+    sent(observer, clientPostWithout('client-1', '_x_csid'))
+    mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
+    sent(observer, clientPost('client-2'))
+
+    // Act
+    sent(observer, clientPostWithout('client-3', '_x_csid'))
+
+    // Assert
+    assert.deepEqual([observer.parity(), changes()], [[{ operation: 'chat.postMessage', state: 'matches' }], 2])
+  })
+
+  it('should settle an operation left unchecked by a raw body once a readable client request matches', () => {
+    // Arrange - Misha sent first, so the raw body turns waiting into a check that reports unchecked as before
+    const { observer, changes } = observe()
+    mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
+    sent(observer, clientPost('client-1', { requestBody: { raw: [] } }))
+    const unchecked = observer.parity()
+    const changesWhileUnchecked = changes()
+
+    // Act
+    sent(observer, clientPost('client-2'))
+
+    // Assert
+    assert.deepEqual(
+      [unchecked, changesWhileUnchecked, observer.parity(), changes()],
+      [
+        [{ operation: 'chat.postMessage', state: 'unchecked' }],
+        1,
+        [{ operation: 'chat.postMessage', state: 'matches' }],
+        2,
+      ]
+    )
   })
 })
 

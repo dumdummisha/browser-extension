@@ -82,7 +82,7 @@
     },
     "webRequest": {
       "capability": "Observes the fetch and XHR requests every tab sends: method, URL, request body, request headers (cookies included) and the status or error that ends each one. On Slack's own pages it also reads the requests Slack's web client sends to Slack, to check that the Slack transport's requests look like the client's.",
-      "justification": "`tab_network` lists a tab's requests so the model can learn the API a web app calls, and the action tools wait for the requests an action started before they read the page again. The Slack transport compares each of its requests with the client's request for the same operation, so the Misha app can show when the transport's requests stop looking like the client's.",
+      "justification": "`tab_network` lists a tab's requests so the model can learn the API a web app calls, and the action tools wait for the requests an action started before they read the page again. The Slack transport compares its first request of each operation since the service worker started with the client's requests of that operation, so the Misha app can show whether that request looks like one the client sends.",
       "collectionTiming": {
         "triggers": ["automatic"],
         "detail": "Observation does not wait for a tool: the service worker records every tab's fetch and XHR requests for as long as it runs, whether or not a browser tool is in use. A tab's log leaves the extension only when `tab_network` asks for it. The Slack transport reads Slack's client requests the same way, without a request; it keeps only what the limits below name, and the check's result leaves the extension only in the status the Misha app receives, as names."

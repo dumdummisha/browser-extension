@@ -46,7 +46,7 @@ It writes nothing in the page. Right before each Web API call, an upload's two W
 
 It returns the signed-in account, Slack's answers and file bytes, whether Slack's socket is open, and new messages cut down to the fields the app reads. It does not return the token it reads from Slack's saved client state, though a credential someone wrote into a message or a file comes back like any other content.
 
-Downloads come only from `files.slack.com` with redirects refused, but an upload goes to whatever upload URL Slack's answer names: the extension does not check its host, though the bytes refuse redirects, and the service worker holds the URL between the upload's two stages without sending it to the app.
+A download asks only for an address on `files.slack.com`, with the browser's cookies and no token. It follows Slack's redirects, because a page sees where a redirect leads only after the browser followed it, and keeps the bytes only when the response came from `https://files.slack.com`. A redirect anywhere else fails the download, though the browser has already requested that address by then: without the token, and with Slack's cookies only if it is on Slack's own domain. An upload goes to whatever upload URL Slack's answer names: the extension does not check its host, though the bytes refuse redirects, and the service worker holds the URL between the upload's two stages without sending it to the app.
 
 Requests go out one at a time per workspace, a random 0.5 to 2 seconds after the previous one handed to the page ended, unless the page's answer showed that one sent nothing (it was signed in as another account, or failed before its fetch); one whose answer was lost or did not read counts as sent and is not sent again.
 

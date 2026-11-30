@@ -83,6 +83,11 @@ type OperationCheck =
 export class SlackClientObserver {
   private readonly exclusions = new Set<IExclusion>()
   private readonly pending = new Map<string, IPendingRequest>()
+  // The ids of the requests taken as Misha's, until each one's last network event (requestEnded). A redirect starts its
+  // request again under the same id at the address it leads to, which carries no key of Misha's, and its events can
+  // arrive after the command settled, so the request keeps its owner past the command, while the key stops excluding
+  // other requests when the command settles.
+  private readonly mishaRequests = new Set<string>()
   private readonly checks = new Map<SlackOperation, OperationCheck>()
 
   // pageOrigin: where the Slack pages are (config.ts SLACK_ORIGIN); a request any other page sends is not the client's.
@@ -117,12 +122,12 @@ export class SlackClientObserver {
   }
 
   // Only a Slack page's top document is read; a request with no document (a worker's) is not one of the page's. A
-  // request id seen again (a redirect) keeps what its start was.
+  // request id seen again (a redirect) keeps what its start was: one still pending, or one of Misha's until it ended.
   public requestStarted(request: IStartedRequest): void {
     const { requestId, tabId, frameId, documentId, initiator, method, url, requestBody } = request
     const parsed = URL.parse(url)
     const isPageRequest = initiator === this.pageOrigin && frameId === 0 && documentId !== undefined
-    if (parsed === null || !isPageRequest || this.pending.has(requestId)) {
+    if (parsed === null || !isPageRequest || this.pending.has(requestId) || this.mishaRequests.has(requestId)) {
       return
     }
 
@@ -132,6 +137,7 @@ export class SlackClientObserver {
 
     if (exclusion !== undefined) {
       exclusion.starts += 1
+      this.mishaRequests.add(requestId)
       exclusion.inFlight += 1
       this.pending.set(requestId, { started, exclusion })
       return
@@ -163,11 +169,13 @@ export class SlackClientObserver {
     }
   }
 
-  // A request that completed or failed: one that never sent its headers (a failure, a response from the cache)
-  // supplies no shape.
+  // A request that completed or failed, wherever it ended, Slack or not (background.ts REQUEST_ENDINGS): one that never
+  // sent its headers (a failure, a response from the cache) supplies no shape. Any request id may arrive here; one the
+  // observer never took changes nothing.
   public requestEnded(requestId: string): void {
     const exclusion = this.pending.get(requestId)?.exclusion
     this.pending.delete(requestId)
+    this.mishaRequests.delete(requestId)
 
     if (exclusion !== undefined && exclusion !== null) {
       this.leave(exclusion)

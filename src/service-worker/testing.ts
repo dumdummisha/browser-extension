@@ -42,6 +42,7 @@ export const fakeWebRequest = (): object => ({
   onBeforeRequest: chromeEvent(),
   onBeforeSendHeaders: chromeEvent(),
   onSendHeaders: chromeEvent(),
+  onBeforeRedirect: chromeEvent(),
   onCompleted: chromeEvent(),
   onErrorOccurred: chromeEvent(),
 })

@@ -596,6 +596,204 @@ describe('[service-worker] Slack page - uploads', () => {
   })
 })
 
+describe('[service-worker] Slack page - downloads', () => {
+  const FILE_BYTES = 'made-up notes'
+  const FILE_RESULT = { kind: 'file', data: Buffer.from(FILE_BYTES).toString('base64') }
+  const ASKED = [DOWNLOAD.url, { credentials: 'include', redirect: 'follow' }]
+
+  // What the page read of each response beyond its address, in order: ok and status, and its body (arrayBuffer).
+  const reads = new WeakMap<Response, string[]>()
+  const readOf = (response: Response): readonly string[] | undefined => reads.get(response)
+
+  // What fetch answers for the file: the response the browser read last, at the address it followed redirects to,
+  // recording what the page reads of it.
+  const answeredFrom = (url: string, init: ResponseInit = {}): Response => {
+    const response = new Response(FILE_BYTES, init)
+    const read: string[] = []
+    const { ok, status } = response
+    const body = response.arrayBuffer.bind(response)
+
+    Object.defineProperties(response, {
+      url: { value: url },
+      redirected: { value: url !== DOWNLOAD.url },
+      ok: {
+        get: () => {
+          read.push('ok')
+
+          return ok
+        },
+      },
+      status: {
+        get: () => {
+          read.push('status')
+
+          return status
+        },
+      },
+      arrayBuffer: {
+        value: () => {
+          read.push('arrayBuffer')
+
+          return body()
+        },
+      },
+    })
+
+    reads.set(response, read)
+
+    return response
+  }
+
+  // The Slack page, with Chrome's Uint8Array.prototype.toBase64, which this Node lacks, and a fetch that answers each
+  // download with the next of answers. It answers the requests fetch saw.
+  const openFilePage = (context: TestContext, answers: readonly Response[]): (() => unknown[][]) => {
+    openSlackPage(context, () => savedConfig('https://example.slack.com/'))
+
+    const encoder = {
+      toBase64(this: Uint8Array): string {
+        return Buffer.from(this).toString('base64')
+      },
+    }
+
+    // oxlint-disable-next-line no-extend-native
+    Object.defineProperty(Uint8Array.prototype, 'toBase64', { value: encoder.toBase64, configurable: true })
+
+    context.after(() => Reflect.deleteProperty(Uint8Array.prototype, 'toBase64'))
+
+    const queue = [...answers]
+
+    const fetched = context.mock.method(globalThis, 'fetch', () => {
+      const answer = queue.shift()
+
+      return answer === undefined ? Promise.reject(new Error('No answer is left')) : Promise.resolve(answer)
+    })
+
+    return () => fetched.mock.calls.map(({ arguments: request }) => request)
+  }
+
+  it('should take the bytes of a file files.slack.com answers itself, calling fetch once with cookies and no token', async (context) => {
+    // Arrange
+    const answer = answeredFrom(DOWNLOAD.url)
+    const requests = openFilePage(context, [answer])
+
+    // Act
+    const result = await runSlackPageCommand(DOWNLOAD)
+
+    // Assert
+    assert.deepEqual([result, requests(), readOf(answer)], [FILE_RESULT, [ASKED], ['ok', 'arrayBuffer']])
+  })
+
+  it('should take the bytes of a file files.slack.com redirects to another of its own addresses', async (context) => {
+    // Arrange
+    const requests = openFilePage(context, [
+      answeredFrom('https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/download/a.txt?origin_team=T0EXAMPLE1'),
+    ])
+
+    // Act
+    const result = await runSlackPageCommand(DOWNLOAD)
+
+    // Assert
+    assert.deepEqual([result, requests()], [FILE_RESULT, [ASKED]])
+  })
+
+  it('should refuse the bytes of a file that came from anywhere but https on files.slack.com, naming only its scheme and host', async (context) => {
+    // Arrange - where the response came from, and the scheme and host the page answers for it
+    const elsewhere: readonly (readonly [string, string | null])[] = [
+      ['https://files.example.com/a.txt?sig=made-up-signature&expires=1794900000', 'https://files.example.com'],
+      ['https://example.slack.com/?redir=%2Ffiles-pri%2FT0EXAMPLE1-F0EXAMPLE1%2Fa.txt', 'https://example.slack.com'],
+      ['https://files.slack.com.example.org/a.txt', 'https://files.slack.com.example.org'],
+      ['http://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/a.txt', 'http://files.slack.com'],
+      ['https://files.slack.com:8443/files-pri/T0EXAMPLE1-F0EXAMPLE1/a.txt', 'https://files.slack.com:8443'],
+      ['https://user:secret@files.example.com/a.txt#part', 'https://files.example.com'],
+      ['https://files_edge.example/a.txt', 'https://files_edge.example'],
+      ['https://[2001:DB8::1]:8443/a.txt', 'https://[2001:db8::1]:8443'],
+      ['HTTPS://BÜCHER.Example/a.txt', 'https://xn--bcher-kva.example'],
+      ['', null],
+      ['not a URL', null],
+    ]
+
+    const answers = elsewhere.map(([url]) => answeredFrom(url))
+    const requests = openFilePage(context, answers)
+
+    // Act
+    const results: SlackPageResult[] = []
+
+    while (results.length < elsewhere.length) {
+      results.push(await runSlackPageCommand(DOWNLOAD))
+    }
+
+    // Assert
+    assert.deepEqual(
+      [results, requests(), answers.map(readOf)],
+      [
+        elsewhere.map(([, endedAt]) => ({ kind: 'file-redirected', endedAt })),
+        elsewhere.map(() => ASKED),
+        elsewhere.map(() => []),
+      ]
+    )
+
+    assert.deepEqual(
+      results.map((result) => SlackPageResultSchema.safeParse(result).success),
+      results.map(() => true)
+    )
+  })
+
+  // The fake fetch sees only the call the page makes; the browser's redirect hops, their cookies and its CORS checks are
+  // not modelled here.
+  it('should call fetch once, for the address it is given, carrying no token', async (context) => {
+    // Arrange
+    const requests = openFilePage(context, [answeredFrom('https://files.example.com/a.txt')])
+
+    // Act
+    await runSlackPageCommand(DOWNLOAD)
+
+    // Assert
+    assert.deepEqual(
+      requests().map(([url]) => url),
+      [DOWNLOAD.url]
+    )
+
+    assert.ok(!JSON.stringify(requests()).includes(TOKEN))
+  })
+
+  it('should answer the status of a refusal on files.slack.com, and where the response came from for one from elsewhere', async (context) => {
+    // Arrange
+    const answers = [
+      answeredFrom(DOWNLOAD.url, { status: 404 }),
+      answeredFrom('https://files.example.com/a.txt', { status: 404 }),
+    ]
+
+    openFilePage(context, answers)
+
+    // Act
+    const results = [await runSlackPageCommand(DOWNLOAD), await runSlackPageCommand(DOWNLOAD)]
+
+    // Assert - the refusal elsewhere is not read at all: not its status, nor its body
+    assert.deepEqual(
+      [results, answers.map(readOf)],
+      [
+        [
+          { kind: 'failed', failure: 'file-refused', status: 404 },
+          { kind: 'file-redirected', endedAt: 'https://files.example.com' },
+        ],
+        [['ok', 'status'], []],
+      ]
+    )
+  })
+
+  it('should answer a failure code when fetch rejects, as a network or browser-policy failure makes it', async (context) => {
+    // Arrange
+    openSlackPage(context, () => savedConfig('https://example.slack.com/'))
+    context.mock.method(globalThis, 'fetch', () => Promise.reject(new TypeError('Failed to fetch')))
+
+    // Act
+    const result = await runSlackPageCommand(DOWNLOAD)
+
+    // Assert
+    assert.deepEqual(result, { kind: 'failed', failure: 'file-unreachable', status: null })
+  })
+})
+
 describe('[service-worker] Slack page - deadlines', () => {
   it("should send nothing of a command that runs once its deadline passed, for a call, a download and an upload's bytes", async (context) => {
     // Arrange
@@ -675,7 +873,7 @@ describe('[service-worker] Slack page - failures', () => {
     assert.deepEqual(result, { kind: 'failed', failure: 'uncaught', status: null })
   })
 
-  it('should refuse a failure that carries text, a code it does not know or a status that is no HTTP status', () => {
+  it('should refuse a failure that carries text, a code it does not know, a status that is no HTTP status or more of an address than its scheme and host', () => {
     // Arrange
     const answers = [
       { kind: 'failed', error: TOKEN },
@@ -683,6 +881,16 @@ describe('[service-worker] Slack page - failures', () => {
       { kind: 'failed', failure: 'api-refused', status: TOKEN },
       { kind: 'failed', failure: 'api-refused', status: 503.5 },
       { kind: 'upload-refused', status: TOKEN },
+      { kind: 'file-redirected', endedAt: 'https://files.example.com/a.txt' },
+      { kind: 'file-redirected', endedAt: 'https://files.example.com?sig=made-up-signature' },
+      { kind: 'file-redirected', endedAt: TOKEN },
+      { kind: 'file-redirected', endedAt: 'https://::::' },
+      { kind: 'file-redirected', endedAt: 'https://Files.example.com' },
+      { kind: 'file-redirected', endedAt: 'https://user@files.example.com' },
+      { kind: 'file-redirected', endedAt: 'https://files.example.com#part' },
+      { kind: 'file-redirected', endedAt: 'https://files.example.com/' },
+      { kind: 'file-redirected', endedAt: 'https://' },
+      { kind: 'file-redirected' },
     ]
 
     // Act
@@ -708,6 +916,7 @@ describe('[service-worker] Slack page - what a result shows', () => {
       { kind: 'failed', failure: 'deadline-passed', status: null },
       { kind: 'failed', failure: 'api-unreachable', status: null },
       { kind: 'failed', failure: 'api-refused', status: 429 },
+      { kind: 'file-redirected', endedAt: 'https://files.example.com' },
       { kind: 'failed', failure: 'uncaught', status: null },
     ]
 
@@ -723,6 +932,7 @@ describe('[service-worker] Slack page - what a result shows', () => {
       [true, false],
       [true, false],
       [false, false],
+      [false, true],
       [false, true],
       [false, false],
     ])

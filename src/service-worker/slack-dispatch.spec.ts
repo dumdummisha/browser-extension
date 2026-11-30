@@ -294,10 +294,15 @@ const startOnTab = async (context: TestContext, id: number): Promise<IFakeTab> =
   return tab
 }
 
+// A response from the address the request went to, with no redirect: a Response a test makes has no address.
+const answeredAt = (url: string, response: Response): Response => Object.defineProperty(response, 'url', { value: url })
+
 // Slack's Web API answers every call with answer, and the upload URL and the private file answer OK.
 const mockSlack = (context: TestContext, answer: object = { ok: true }): Mock<typeof fetch> =>
   context.mock.method(globalThis, 'fetch', (input: Parameters<typeof fetch>[0]) =>
-    Promise.resolve(String(input).startsWith(API_ORIGIN) ? Response.json(answer) : new Response('OK'))
+    Promise.resolve(
+      answeredAt(String(input), String(input).startsWith(API_ORIGIN) ? Response.json(answer) : new Response('OK'))
+    )
   )
 
 // The Web API calls that reached fetch: each one's method, the page version its query carries, and its request id.
@@ -900,6 +905,50 @@ describe('[extension] Slack dispatch - tabs that cannot send', () => {
     assert.partialDeepStrictEqual(await download, { type: 'reply', id: 3, result: { byteLength: 2 } })
     assert.equal(browser.relayReads.length, 1)
   })
+})
+
+describe('[extension] Slack dispatch - a download that fails', () => {
+  const cases = [
+    {
+      tabId: 63,
+      name: 'ended at another host, naming its scheme and host and never its path or query',
+      answer: () =>
+        Promise.resolve(
+          answeredAt('https://files-edge.example:8443/T0EXAMPLE1/a.txt?sig=made-up-signature', new Response('OK'))
+        ),
+      error:
+        'The Slack page in tab 63 failed download: Slack redirected the file to https://files-edge.example:8443, away from https://files.slack.com, so its bytes were not taken',
+    },
+    {
+      tabId: 64,
+      name: 'ended at an address that does not read, saying so',
+      answer: () => Promise.resolve(answeredAt('', new Response('OK'))),
+      error:
+        'The Slack page in tab 64 failed download: The response for the file came from an address that does not read as a URL with a host, so its bytes were not taken',
+    },
+    {
+      tabId: 65,
+      name: 'got no readable response, calling it a network or browser-policy failure',
+      answer: () => Promise.reject(new TypeError('Failed to fetch')),
+      error:
+        'The Slack page in tab 65 failed download: Slack could not be reached for the file: the request failed before a readable response reached the page, as a network or browser-policy failure (a connection error or a refused cross-origin read, for example) causes',
+    },
+  ]
+
+  for (const { tabId, name, answer, error } of cases) {
+    it(`should answer an error when the file ${name}`, async (context) => {
+      // Arrange
+      const tab = await startOnTab(context, tabId)
+      supplyBase64(context)
+      context.mock.method(globalThis, 'fetch', answer)
+
+      // Act
+      const reply = await ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+
+      // Assert
+      assert.deepEqual(reply, { type: 'reply', id: 1, error })
+    })
+  }
 })
 
 describe('[extension] Slack dispatch - the client query a call goes out with', () => {

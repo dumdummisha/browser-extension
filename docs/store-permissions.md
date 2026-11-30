@@ -10,7 +10,7 @@ The docs site explains the same permissions at https://docs.dumdummisha.ai/refer
 
 ## Single purpose
 
-Misha Browser connects AI agents that run on the user's own Mac to the user's signed-in browser, so they can read pages and carry out the browser actions the user asks for. Misha's Slack transport is one such use: it reads new messages in the user's signed-in Slack tab and makes allowlisted Slack calls there for the Misha app. Both uses reach the browser through one native messaging host on the same Mac.
+Misha Browser has one purpose: to let AI software on the user's own Mac use the user's signed-in browser, through one native messaging host on that Mac. Two kinds of software use it: AI agents such as Claude Code or OpenCode read pages and act in tabs when the user asks them, and the Misha app, which answers the user's Slack as an AI clone, reads new messages in the user's signed-in Slack tab and makes allowlisted Slack calls there, on its own while the app is connected.
 
 ## Permission justifications
 
@@ -100,7 +100,7 @@ Each section is written to be pasted into the store's justification field for th
 
 **Capability:** Observes the fetch and XHR requests every tab sends: method, URL, request body, request headers (cookies included) and the status or error that ends each one. On Slack's own pages it also reads the requests Slack's web client sends to Slack, to check that the Slack transport's requests look like the client's.
 
-**Justification:** `tab_network` lists a tab's requests so the model can learn the API a web app calls, and the action tools wait for the requests an action started before they read the page again. The Slack transport compares its first request of each operation since the service worker started with the client's requests of that operation, so the Misha app can show whether that request looks like one the client sends.
+**Justification:** `tab_network` lists a tab's requests so the model can learn the API a web app calls, and the action tools wait for the requests an action started before they read the page again. The Slack transport compares its first request of each operation since the service worker started with the client's requests of that operation, so the Misha app can show whether that request looks like one the client sends. No narrower API reports what these requests carry: `declarativeNetRequest` blocks or changes requests by rules and reports at most which rule matched, and the `debugger` permission, which could read requests through the DevTools protocol, gives far wider control of the browser. Observation covers every site for the reason given under host access.
 
 **When data flows:** Automatic. Observation does not wait for a tool: the service worker records every tab's fetch and XHR requests for as long as it runs, whether or not a browser tool is in use. A tab's log leaves the extension only when `tab_network` asks for it. The Slack transport reads Slack's client requests the same way, without a request; it keeps only what the limits below name, and the check's result leaves the extension only in the status the Misha app receives, as names.
 
@@ -133,7 +133,7 @@ Each section is written to be pasted into the store's justification field for th
 
 **Capability:** Gives the extension access to every site: to script any page, to observe any page's requests with `webRequest`, and to capture the visible part of a tab.
 
-**Justification:** The browser tools work on whatever site the user has open, so the sites cannot be named in advance. The tools read and drive a page with `scripting`, and `tab_screenshot` captures the visible part of a tab.
+**Justification:** The browser tools work on whatever site the user has open, so the sites cannot be named in advance. The tools read and drive a page with `scripting`, and `tab_screenshot` captures the visible part of a tab. The narrower options do not fit how the tools are asked: `activeTab` grants a site only after the user invokes the extension in the browser (its toolbar button, a keyboard shortcut or a menu item), and optional host permissions can be requested only during such a user action, while a tool's request arrives from the Mac through the native host with no action in the browser, and the extension has no page to ask from. Capturing a tab with `captureVisibleTab` needs `<all_urls>` or `activeTab`.
 
 **When data flows:** Automatic, on a browser tool request. A page's content and screenshots are read only when a browser tool asks. Request observation under `webRequest` runs on every site without a request. The Slack transport's capture in Slack tabs is described under the content scripts below.
 

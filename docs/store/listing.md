@@ -4,9 +4,9 @@ The text for the listing's description field, from the line below the rule.
 
 ---
 
-Misha Browser connects AI agents that run on your own Mac to the browser you already use, signed in as you.
+Misha Browser has one purpose: to let AI software on your own Mac use the browser you already use, signed in as you.
 
-It works through a small program on your Mac, its native host, which the browser starts and which passes messages between the extension and the agents on the same Mac. The extension has no server of its own. It serves two uses:
+It works through a small program on your Mac, its native host, which the browser starts and which passes messages between the extension and the agents on the same Mac. The extension has no server of its own. Two kinds of software use it:
 
 - The Misha app, a Mac companion that needs an invite, carries Slack through it: the extension reads new messages in your signed-in Slack tab and makes a fixed list of Slack calls there for the app. This transport runs on its own while the app is connected, not only when you ask for something.
 - Agents such as Claude Code or OpenCode, through Misha Browser's MCP server, read pages and act in your tabs when you ask them: they read a page's text and controls, take screenshots, click, type, scroll and open or close tabs, as you.

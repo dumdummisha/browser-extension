@@ -45,6 +45,9 @@ interface IExclusion extends ISlackPage {
   readonly isKeyUnique: boolean
   // Requests that carried the key, counted as they start: a second one makes the command's request ambiguous for good.
   starts: number
+  // The ids of those requests. A redirect starts its request again under the same id at the address it leads to,
+  // which carries no key of Misha's.
+  readonly requestIds: Set<string>
   // The shape of the request that carried the key, once its headers were sent.
   shape: IRequestShape | null
   // Requests that carried the key and have not sent their headers or ended yet.
@@ -100,6 +103,7 @@ export class SlackClientObserver {
       key,
       isKeyUnique,
       starts: 0,
+      requestIds: new Set(),
       shape: null,
       inFlight: 0,
       isReleased: false,
@@ -117,12 +121,14 @@ export class SlackClientObserver {
   }
 
   // Only a Slack page's top document is read; a request with no document (a worker's) is not one of the page's. A
-  // request id seen again (a redirect) keeps what its start was.
+  // request id seen again (a redirect) keeps what its start was: one still pending, or one of Misha's while its command
+  // runs, which it does until its fetch, and so every redirect of its request, has ended.
   public requestStarted(request: IStartedRequest): void {
     const { requestId, tabId, frameId, documentId, initiator, method, url, requestBody } = request
     const parsed = URL.parse(url)
     const isPageRequest = initiator === this.pageOrigin && frameId === 0 && documentId !== undefined
-    if (parsed === null || !isPageRequest || this.pending.has(requestId)) {
+    const isMishaRedirect = [...this.exclusions].some(({ requestIds }) => requestIds.has(requestId))
+    if (parsed === null || !isPageRequest || this.pending.has(requestId) || isMishaRedirect) {
       return
     }
 
@@ -132,6 +138,7 @@ export class SlackClientObserver {
 
     if (exclusion !== undefined) {
       exclusion.starts += 1
+      exclusion.requestIds.add(requestId)
       exclusion.inFlight += 1
       this.pending.set(requestId, { started, exclusion })
       return

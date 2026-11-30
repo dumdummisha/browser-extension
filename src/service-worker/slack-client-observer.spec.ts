@@ -582,6 +582,21 @@ describe('[service-worker] Slack client observer - same-address collisions', () 
     assert.deepEqual(observer.parity(), [{ operation: 'download', state: 'unchecked' }])
   })
 
+  it("should keep a download Misha's when Slack redirects it to an address that carries no key of Misha's", () => {
+    // Arrange
+    const { observer } = observe()
+    const release = observer.exclude(PAGE, FILE_URL, false)
+    sent(observer, fileGet('misha-1'))
+
+    // Act
+    sent(observer, fileGet('misha-1', `${FILE_URL}?origin_team=T0EXAMPLE1`))
+    observer.requestEnded('misha-1')
+    release(true)
+
+    // Assert
+    assert.deepEqual(observer.parity(), [{ operation: 'download', state: 'unchecked' }])
+  })
+
   it("should compare a download with the client's by its headers, never by its address", () => {
     // Arrange
     const { observer } = observe()

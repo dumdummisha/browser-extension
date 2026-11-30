@@ -151,10 +151,10 @@ const PAGE_FAILURE_TEXT: Readonly<Record<SlackPageFailure, string>> = {
   'api-unreachable': "Slack's Web API could not be reached",
   'api-refused': "Slack's Web API refused the call",
   'api-no-answer': "Slack's Web API answered no JSON object with a boolean ok",
-  'file-unreachable': 'Slack could not be reached for the file',
+  'file-unreachable':
+    'Slack could not be reached for the file: the request failed before a response reached the page, which a network error or the browser refusing the cross-origin read both cause',
   'file-refused': 'Slack refused the file',
   'file-bytes-lost': "The file's bytes did not arrive",
-  'file-redirected': 'Slack redirected the file away from files.slack.com, so its bytes were not taken',
   'upload-unreachable': 'The upload URL could not be reached or answered a redirect',
   'uncaught': 'The command failed in the page',
 }
@@ -175,11 +175,24 @@ const readPageResult = (tabId: number, answered: unknown): SlackPageResult => {
 }
 
 // The result, unless it is a failure, which becomes an error worded from its code and status.
+// Where a private file's response came from when it was not Slack's file host, in words: its scheme and host, or that
+// the browser gave no address that reads.
+const redirectedText = (endedAt: string | null): string =>
+  endedAt === null
+    ? 'The response for the file came from an address that does not read as a URL with a host, so its bytes were not taken'
+    : `Slack redirected the file to ${endedAt}, away from https://files.slack.com, so its bytes were not taken`
+
 const unlessFailed = (tabId: number, command: SlackPageCommand, result: SlackPageResult): SlackPageResult => {
+  const failedCommand = `The Slack page in tab ${tabId} failed ${command.kind}`
+
   if (result.kind === 'failed') {
     const { failure, status } = result
     const refusal = status === null ? '' : ` (HTTP ${status})`
-    throw new Error(`The Slack page in tab ${tabId} failed ${command.kind}: ${PAGE_FAILURE_TEXT[failure]}${refusal}`)
+    throw new Error(`${failedCommand}: ${PAGE_FAILURE_TEXT[failure]}${refusal}`)
+  }
+
+  if (result.kind === 'file-redirected') {
+    throw new Error(`${failedCommand}: ${redirectedText(result.endedAt)}`)
   }
 
   return result

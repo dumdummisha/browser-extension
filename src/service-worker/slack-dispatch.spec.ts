@@ -907,6 +907,50 @@ describe('[extension] Slack dispatch - tabs that cannot send', () => {
   })
 })
 
+describe('[extension] Slack dispatch - a download that fails', () => {
+  const cases = [
+    {
+      tabId: 63,
+      name: 'ended at another host, naming its scheme and host and never its path or query',
+      answer: () =>
+        Promise.resolve(
+          answeredAt('https://files-edge.example:8443/T0EXAMPLE1/a.txt?sig=made-up-signature', new Response('OK'))
+        ),
+      error:
+        'The Slack page in tab 63 failed download: Slack redirected the file to https://files-edge.example:8443, away from https://files.slack.com, so its bytes were not taken',
+    },
+    {
+      tabId: 64,
+      name: 'ended at an address that does not read, saying so',
+      answer: () => Promise.resolve(answeredAt('', new Response('OK'))),
+      error:
+        'The Slack page in tab 64 failed download: The response for the file came from an address that does not read as a URL with a host, so its bytes were not taken',
+    },
+    {
+      tabId: 65,
+      name: 'got no response, naming both causes a rejected fetch has',
+      answer: () => Promise.reject(new TypeError('Failed to fetch')),
+      error:
+        'The Slack page in tab 65 failed download: Slack could not be reached for the file: the request failed before a response reached the page, which a network error or the browser refusing the cross-origin read both cause',
+    },
+  ]
+
+  for (const { tabId, name, answer, error } of cases) {
+    it(`should answer an error when the file ${name}`, async (context) => {
+      // Arrange
+      const tab = await startOnTab(context, tabId)
+      supplyBase64(context)
+      context.mock.method(globalThis, 'fetch', answer)
+
+      // Act
+      const reply = await ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+
+      // Assert
+      assert.deepEqual(reply, { type: 'reply', id: 1, error })
+    })
+  }
+})
+
 describe('[extension] Slack dispatch - the client query a call goes out with', () => {
   it("should send both of an upload's Web API calls with the relay's query", async (context) => {
     // Arrange

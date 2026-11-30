@@ -660,20 +660,22 @@ describe('[service-worker] Slack page - downloads', () => {
     assert.deepEqual([result, requests()], [FILE_RESULT, [ASKED]])
   })
 
-  it('should refuse the bytes of a file that came from anywhere but https on files.slack.com, sending nothing more', async (context) => {
-    // Arrange
-    const elsewhere = [
-      'https://files.example.com/a.txt',
-      'https://example.slack.com/?redir=%2Ffiles-pri%2FT0EXAMPLE1-F0EXAMPLE1%2Fa.txt',
-      'https://files.slack.com.example.org/a.txt',
-      'http://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/a.txt',
-      'https://files.slack.com:8443/files-pri/T0EXAMPLE1-F0EXAMPLE1/a.txt',
-      '',
+  it('should refuse the bytes of a file that came from anywhere but https on files.slack.com, naming only its scheme and host', async (context) => {
+    // Arrange - where the response came from, and the scheme and host the page answers for it
+    const elsewhere: readonly (readonly [string, string | null])[] = [
+      ['https://files.example.com/a.txt?sig=made-up-signature&expires=1794900000', 'https://files.example.com'],
+      ['https://example.slack.com/?redir=%2Ffiles-pri%2FT0EXAMPLE1-F0EXAMPLE1%2Fa.txt', 'https://example.slack.com'],
+      ['https://files.slack.com.example.org/a.txt', 'https://files.slack.com.example.org'],
+      ['http://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/a.txt', 'http://files.slack.com'],
+      ['https://files.slack.com:8443/files-pri/T0EXAMPLE1-F0EXAMPLE1/a.txt', 'https://files.slack.com:8443'],
+      ['https://user:secret@files.example.com/a.txt#part', 'https://files.example.com'],
+      ['', null],
+      ['not a URL', null],
     ]
 
     const requests = openFilePage(
       context,
-      elsewhere.map((url) => answeredFrom(url))
+      elsewhere.map(([url]) => answeredFrom(url))
     )
 
     // Act
@@ -686,8 +688,10 @@ describe('[service-worker] Slack page - downloads', () => {
     // Assert
     assert.deepEqual(
       [results, requests()],
-      [elsewhere.map(() => ({ kind: 'failed', failure: 'file-redirected', status: null })), elsewhere.map(() => ASKED)]
+      [elsewhere.map(([, endedAt]) => ({ kind: 'file-redirected', endedAt })), elsewhere.map(() => ASKED)]
     )
+
+    assert.ok(results.every((result) => SlackPageResultSchema.safeParse(result).success))
   })
 
   it('should never send the token with a download, nor ask any address but the file it is given', async (context) => {
@@ -706,7 +710,7 @@ describe('[service-worker] Slack page - downloads', () => {
     assert.ok(!JSON.stringify(requests()).includes(TOKEN))
   })
 
-  it('should answer the status of a refusal on files.slack.com, and a failure code for one from elsewhere', async (context) => {
+  it('should answer the status of a refusal on files.slack.com, and where the response came from for one from elsewhere', async (context) => {
     // Arrange
     openFilePage(context, [
       answeredFrom(DOWNLOAD.url, { status: 404 }),
@@ -719,7 +723,7 @@ describe('[service-worker] Slack page - downloads', () => {
     // Assert
     assert.deepEqual(results, [
       { kind: 'failed', failure: 'file-refused', status: 404 },
-      { kind: 'failed', failure: 'file-redirected', status: null },
+      { kind: 'file-redirected', endedAt: 'https://files.example.com' },
     ])
   })
 
@@ -815,7 +819,7 @@ describe('[service-worker] Slack page - failures', () => {
     assert.deepEqual(result, { kind: 'failed', failure: 'uncaught', status: null })
   })
 
-  it('should refuse a failure that carries text, a code it does not know or a status that is no HTTP status', () => {
+  it('should refuse a failure that carries text, a code it does not know, a status that is no HTTP status or more of an address than its scheme and host', () => {
     // Arrange
     const answers = [
       { kind: 'failed', error: TOKEN },
@@ -823,6 +827,10 @@ describe('[service-worker] Slack page - failures', () => {
       { kind: 'failed', failure: 'api-refused', status: TOKEN },
       { kind: 'failed', failure: 'api-refused', status: 503.5 },
       { kind: 'upload-refused', status: TOKEN },
+      { kind: 'file-redirected', endedAt: 'https://files.example.com/a.txt' },
+      { kind: 'file-redirected', endedAt: 'https://files.example.com?sig=made-up-signature' },
+      { kind: 'file-redirected', endedAt: TOKEN },
+      { kind: 'file-redirected' },
     ]
 
     // Act
@@ -848,7 +856,7 @@ describe('[service-worker] Slack page - what a result shows', () => {
       { kind: 'failed', failure: 'deadline-passed', status: null },
       { kind: 'failed', failure: 'api-unreachable', status: null },
       { kind: 'failed', failure: 'api-refused', status: 429 },
-      { kind: 'failed', failure: 'file-redirected', status: null },
+      { kind: 'file-redirected', endedAt: 'https://files.example.com' },
       { kind: 'failed', failure: 'uncaught', status: null },
     ]
 

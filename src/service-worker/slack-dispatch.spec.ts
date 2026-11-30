@@ -294,10 +294,15 @@ const startOnTab = async (context: TestContext, id: number): Promise<IFakeTab> =
   return tab
 }
 
+// A response from the address the request went to, with no redirect: a Response a test makes has no address.
+const answeredAt = (url: string, response: Response): Response => Object.defineProperty(response, 'url', { value: url })
+
 // Slack's Web API answers every call with answer, and the upload URL and the private file answer OK.
 const mockSlack = (context: TestContext, answer: object = { ok: true }): Mock<typeof fetch> =>
   context.mock.method(globalThis, 'fetch', (input: Parameters<typeof fetch>[0]) =>
-    Promise.resolve(String(input).startsWith(API_ORIGIN) ? Response.json(answer) : new Response('OK'))
+    Promise.resolve(
+      answeredAt(String(input), String(input).startsWith(API_ORIGIN) ? Response.json(answer) : new Response('OK'))
+    )
   )
 
 // The Web API calls that reached fetch: each one's method, the page version its query carries, and its request id.

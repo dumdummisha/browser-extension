@@ -596,6 +596,146 @@ describe('[service-worker] Slack page - uploads', () => {
   })
 })
 
+describe('[service-worker] Slack page - downloads', () => {
+  const FILE_BYTES = 'made-up notes'
+  const FILE_RESULT = { kind: 'file', data: Buffer.from(FILE_BYTES).toString('base64') }
+  const ASKED = [DOWNLOAD.url, { credentials: 'include', redirect: 'follow' }]
+
+  // What fetch answers for the file: the response the browser read last, at the address it followed redirects to.
+  const answeredFrom = (url: string, init: ResponseInit = {}): Response => {
+    const response = new Response(FILE_BYTES, init)
+    Object.defineProperties(response, { url: { value: url }, redirected: { value: url !== DOWNLOAD.url } })
+
+    return response
+  }
+
+  // The Slack page, with Chrome's Uint8Array.prototype.toBase64, which this Node lacks, and a fetch that answers each
+  // download with the next of answers. It answers the requests fetch saw.
+  const openFilePage = (context: TestContext, answers: readonly Response[]): (() => unknown[][]) => {
+    openSlackPage(context, () => savedConfig('https://example.slack.com/'))
+
+    const encoder = {
+      toBase64(this: Uint8Array): string {
+        return Buffer.from(this).toString('base64')
+      },
+    }
+
+    // oxlint-disable-next-line no-extend-native
+    Object.defineProperty(Uint8Array.prototype, 'toBase64', { value: encoder.toBase64, configurable: true })
+
+    context.after(() => Reflect.deleteProperty(Uint8Array.prototype, 'toBase64'))
+
+    const queue = [...answers]
+
+    const fetched = context.mock.method(globalThis, 'fetch', () => {
+      const answer = queue.shift()
+
+      return answer === undefined ? Promise.reject(new Error('No answer is left')) : Promise.resolve(answer)
+    })
+
+    return () => fetched.mock.calls.map(({ arguments: request }) => request)
+  }
+
+  it('should take the bytes of a file files.slack.com answers itself, asking once with cookies and no token', async (context) => {
+    // Arrange
+    const requests = openFilePage(context, [answeredFrom(DOWNLOAD.url)])
+
+    // Act
+    const result = await runSlackPageCommand(DOWNLOAD)
+
+    // Assert
+    assert.deepEqual([result, requests()], [FILE_RESULT, [ASKED]])
+  })
+
+  it('should take the bytes of a file files.slack.com redirects to another of its own addresses', async (context) => {
+    // Arrange
+    const requests = openFilePage(context, [
+      answeredFrom('https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/download/a.txt?origin_team=T0EXAMPLE1'),
+    ])
+
+    // Act
+    const result = await runSlackPageCommand(DOWNLOAD)
+
+    // Assert
+    assert.deepEqual([result, requests()], [FILE_RESULT, [ASKED]])
+  })
+
+  it('should refuse the bytes of a file that came from anywhere but https on files.slack.com, sending nothing more', async (context) => {
+    // Arrange
+    const elsewhere = [
+      'https://files.example.com/a.txt',
+      'https://example.slack.com/?redir=%2Ffiles-pri%2FT0EXAMPLE1-F0EXAMPLE1%2Fa.txt',
+      'https://files.slack.com.example.org/a.txt',
+      'http://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/a.txt',
+      'https://files.slack.com:8443/files-pri/T0EXAMPLE1-F0EXAMPLE1/a.txt',
+      '',
+    ]
+
+    const requests = openFilePage(
+      context,
+      elsewhere.map((url) => answeredFrom(url))
+    )
+
+    // Act
+    const results: SlackPageResult[] = []
+
+    while (results.length < elsewhere.length) {
+      results.push(await runSlackPageCommand(DOWNLOAD))
+    }
+
+    // Assert
+    assert.deepEqual(
+      [results, requests()],
+      [elsewhere.map(() => ({ kind: 'failed', failure: 'file-redirected', status: null })), elsewhere.map(() => ASKED)]
+    )
+  })
+
+  it('should never send the token with a download, nor ask any address but the file it is given', async (context) => {
+    // Arrange
+    const requests = openFilePage(context, [answeredFrom('https://files.example.com/a.txt')])
+
+    // Act
+    await runSlackPageCommand(DOWNLOAD)
+
+    // Assert
+    assert.deepEqual(
+      requests().map(([url]) => url),
+      [DOWNLOAD.url]
+    )
+
+    assert.ok(!JSON.stringify(requests()).includes(TOKEN))
+  })
+
+  it('should answer the status of a refusal on files.slack.com, and a failure code for one from elsewhere', async (context) => {
+    // Arrange
+    openFilePage(context, [
+      answeredFrom(DOWNLOAD.url, { status: 404 }),
+      answeredFrom('https://files.example.com/a.txt', { status: 404 }),
+    ])
+
+    // Act
+    const results = [await runSlackPageCommand(DOWNLOAD), await runSlackPageCommand(DOWNLOAD)]
+
+    // Assert
+    assert.deepEqual(results, [
+      { kind: 'failed', failure: 'file-refused', status: 404 },
+      { kind: 'failed', failure: 'file-redirected', status: null },
+    ])
+  })
+
+  it('should answer a failure code when fetch gives the page no response, as for a cross-origin read it may not make', async (context) => {
+    // Arrange
+    openSlackPage(context, () => savedConfig('https://example.slack.com/'))
+    context.mock.method(globalThis, 'fetch', () => Promise.reject(new TypeError('Failed to fetch')))
+
+    // Act
+    const result = await runSlackPageCommand(DOWNLOAD)
+
+    // Assert
+    assert.deepEqual(result, { kind: 'failed', failure: 'file-unreachable', status: null })
+  })
+})
+
 describe('[service-worker] Slack page - deadlines', () => {
   it("should send nothing of a command that runs once its deadline passed, for a call, a download and an upload's bytes", async (context) => {
     // Arrange
@@ -708,6 +848,7 @@ describe('[service-worker] Slack page - what a result shows', () => {
       { kind: 'failed', failure: 'deadline-passed', status: null },
       { kind: 'failed', failure: 'api-unreachable', status: null },
       { kind: 'failed', failure: 'api-refused', status: 429 },
+      { kind: 'failed', failure: 'file-redirected', status: null },
       { kind: 'failed', failure: 'uncaught', status: null },
     ]
 
@@ -723,6 +864,7 @@ describe('[service-worker] Slack page - what a result shows', () => {
       [true, false],
       [true, false],
       [false, false],
+      [false, true],
       [false, true],
       [false, false],
     ])

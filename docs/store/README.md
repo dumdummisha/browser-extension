@@ -2,7 +2,7 @@
 
 What the Chrome Web Store listing of Misha Browser needs, prepared in this repository. Nothing here has been uploaded: no store item exists yet, and creating one, uploading the archive, submitting it for review and publishing it each wait for the owner's approval.
 
-The extension keeps its current identity until then: the public key in `src/extension/manifest.json` and the id `lkibgdfhoikfdbkhdlnoiajfelcmohjj` derived from it. The native host installer reads the id from the key in the extension folder it is given and names only that id in the host's `allowed_origins`; the Misha app gives it the build it ships. The store assigns an item its own id. Adopting it (the item's public key in the manifest, and a Misha app that ships that build) is a separate change made once the item exists.
+The extension keeps its current identity until then: the public key in `src/extension/manifest.json` and the id `lkibgdfhoikfdbkhdlnoiajfelcmohjj` derived from it. The native host installer reads the id from the key in the extension folder it is given and names only that id in the host's `allowed_origins`; the Misha app gives it the build it ships. The store assigns an item its own id. Adopting it (the item's public key in the manifest, and a Misha app that ships that build) is a separate change made once the item exists; [`owner-checklist.md`](owner-checklist.md) says how, under "The id".
 
 ## The archive
 
@@ -29,7 +29,7 @@ The version is the one in `package.json`. The build writes it into the manifest 
 | Support                          | https://docs.dumdummisha.ai/operate/troubleshooting                                                                                                                                                             |
 | Privacy policy                   | https://docs.dumdummisha.ai/privacy                                                                                                                                                                             |
 | Store icon                       | `src/extension/icons/misha-128.png`: 128 by 128 pixels, its artwork within a centred 96-pixel square with 16 transparent pixels on each side (`pnpm run render-icons` renders it so, and `pnpm test` checks it) |
-| Screenshots                      | To do, see below                                                                                                                                                                                                |
+| Screenshots                      | `screenshot-1-extensions.png`, `screenshot-2-slack-thread.png`, see below                                                                                                                                       |
 | Small promo tile, marquee, video | Left out: optional, and not needed for an unlisted first listing                                                                                                                                                |
 | Visibility                       | Unlisted. Anyone with the listing's address can install it; Misha's invites, not the listing, decide who can use the Misha app.                                                                                 |
 
@@ -56,17 +56,13 @@ The dashboard's privacy fields take the text of [`../store-permissions.md`](../s
 
 [`review-instructions.md`](review-instructions.md) holds the text for the reviewers, with the places the owner fills in before submission.
 
-## Screenshots to do
+## Screenshots
 
-Chrome takes one to five screenshots, 1280 by 800 or 640 by 400 pixels, full bleed with square corners. Two are planned, taken by hand with made-up accounts and content only:
+Chrome's [Supplying Images](https://developer.chrome.com/docs/webstore/images) page asks for at least one and at most five screenshots, 1280 by 800 or 640 by 400 pixels, with square corners and no padding, showing the actual user experience; the store shows them downscaled to 640 by 400. Both screenshots here are 1280 by 800 PNGs with made-up people and data only (Ann Example at Acme, Sam Rivera):
 
-- [ ] A browser action and its result: an agent asked to read or act on an ordinary web page, with the page and the change it made.
-- [ ] Slack: a message arriving in the Misha app from a signed-in Slack tab, or a reply the app sent there.
-
-The Misha app's own screenshots can show its setup, but they do not replace these two, which show the extension at work.
+- [`screenshot-1-extensions.png`](screenshot-1-extensions.png): the Misha app's Extensions page with the Browser extension card showing Running. The extension has no window of its own, so this is where a user sees it connected. It is a render of the app's real window renderer with its snapshot fixtures, not a capture of a running app, drawn at a 1024 by 640 window and scaled to 1280 by 800.
+- [`screenshot-2-slack-thread.png`](screenshot-2-slack-thread.png): a Slack-style thread in which the clone answers a colleague as the user, with Misha's emoji in front. It is labelled as an illustration on the image: the chat is the landing page's own chat component, drawn, not captured from Slack.
 
 ## Owner decisions before submission
 
-- The publisher account: display name, contact email verification, 2-Step Verification, trader or non-trader status with the public details it requires, and the regions to list in.
-- The reviewer's Misha build, invite and test accounts named in `review-instructions.md`.
-- Approval to create the store item and upload the archive, then separately to submit it for review.
+[`owner-checklist.md`](owner-checklist.md) lists, in order, what only the owner can do in the dashboard: the publisher account and its trader or non-trader status, the store item's public key handed back so the app ships the same id, the reviewer's build, invite and test accounts named in `review-instructions.md`, and the approvals to upload the archive and, separately, to submit it for review.

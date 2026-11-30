@@ -597,6 +597,70 @@ describe('[service-worker] Slack client observer - same-address collisions', () 
     assert.deepEqual(observer.parity(), [{ operation: 'download', state: 'unchecked' }])
   })
 
+  describe('a redirect whose events arrive after the command settled', () => {
+    const REDIRECTED_URL = `${FILE_URL}?origin_team=T0EXAMPLE1`
+    const CLIENT_HEADERS = HEADERS.filter(({ name }) => name !== 'Accept-Language')
+
+    const DIFFERS = [
+      {
+        operation: 'download',
+        state: 'differs',
+        differences: [{ part: 'header', name: 'accept-language', kind: 'extra' }],
+      },
+    ]
+
+    it("should keep Misha's redirect Misha's when its first headers arrive after the command settled", () => {
+      // Arrange - the client's download differs from Misha's by one header
+      const { observer } = observe()
+      sent(observer, fileGet('client-1'), CLIENT_HEADERS)
+      const release = observer.exclude(PAGE, FILE_URL, false)
+      observer.requestStarted(fileGet('misha-1'))
+
+      // Act
+      release(true)
+      observer.headersSent({ requestId: 'misha-1', requestHeaders: HEADERS })
+      const afterHeaders = observer.parity()
+      sent(observer, fileGet('misha-1', REDIRECTED_URL))
+      observer.requestEnded('misha-1')
+
+      // Assert
+      assert.deepEqual([afterHeaders, observer.parity()], [DIFFERS, DIFFERS])
+    })
+
+    it("should keep Misha's redirect Misha's when only the redirect arrives after the command settled", () => {
+      // Arrange
+      const { observer } = observe()
+      sent(observer, fileGet('client-1'), CLIENT_HEADERS)
+      const release = observer.exclude(PAGE, FILE_URL, false)
+      sent(observer, fileGet('misha-1'))
+
+      // Act
+      release(true)
+      sent(observer, fileGet('misha-1', REDIRECTED_URL))
+      observer.requestEnded('misha-1')
+
+      // Assert
+      assert.deepEqual(observer.parity(), DIFFERS)
+    })
+
+    it("should still observe the client's own request for the same file once the command settled", () => {
+      // Arrange
+      const { observer } = observe()
+      sent(observer, fileGet('client-1'), CLIENT_HEADERS)
+      const release = observer.exclude(PAGE, FILE_URL, false)
+      sent(observer, fileGet('misha-1'))
+      release(true)
+      sent(observer, fileGet('misha-1', REDIRECTED_URL))
+      const afterRedirect = observer.parity()
+
+      // Act
+      sent(observer, fileGet('client-2'))
+
+      // Assert
+      assert.deepEqual([afterRedirect, observer.parity()], [DIFFERS, [{ operation: 'download', state: 'matches' }]])
+    })
+  })
+
   it("should compare a download with the client's by its headers, never by its address", () => {
     // Arrange
     const { observer } = observe()

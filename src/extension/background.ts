@@ -114,6 +114,11 @@ const clientObserver = new SlackClientObserver(SLACK_ORIGIN, () => {
 
 const SLACK_REQUESTS: chrome.webRequest.RequestFilter = { urls: SLACK_REQUEST_URLS, types: ['xmlhttprequest'] }
 
+// Where a request the observer may have taken can end: anywhere, since Chrome matches a filter against the request's
+// address at each event, and a redirect can carry a request of Slack's page off Slack's hosts, where SLACK_REQUESTS
+// would never report its end. The extension's host access covers every address (manifest.json host_permissions).
+const REQUEST_ENDINGS: chrome.webRequest.RequestFilter = { urls: ['<all_urls>'], types: ['xmlhttprequest'] }
+
 const slackTabs = async (): Promise<IdentifiedTab[]> =>
   (await chrome.tabs.query({ url: SLACK_TAB_URL })).filter((tab): tab is IdentifiedTab => tab.id !== undefined)
 
@@ -890,13 +895,21 @@ chrome.webRequest.onSendHeaders.addListener(
   ['requestHeaders', 'extraHeaders']
 )
 
+// Chrome's webRequest reference guarantees onCompleted or onErrorOccurred as a request's last event, except for a
+// request redirected to a data: URL, whose last event is onBeforeRedirect, so that redirect ends it too.
 chrome.webRequest.onCompleted.addListener(({ requestId }) => {
   clientObserver.requestEnded(requestId)
-}, SLACK_REQUESTS)
+}, REQUEST_ENDINGS)
 
 chrome.webRequest.onErrorOccurred.addListener(({ requestId }) => {
   clientObserver.requestEnded(requestId)
-}, SLACK_REQUESTS)
+}, REQUEST_ENDINGS)
+
+chrome.webRequest.onBeforeRedirect.addListener(({ requestId, redirectUrl }) => {
+  if (redirectUrl.startsWith('data:')) {
+    clientObserver.requestEnded(requestId)
+  }
+}, REQUEST_ENDINGS)
 
 chrome.tabs.onRemoved.addListener(() => {
   void pushStatus()

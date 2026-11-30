@@ -928,10 +928,10 @@ describe('[extension] Slack dispatch - a download that fails', () => {
     },
     {
       tabId: 65,
-      name: 'got no response, naming both causes a rejected fetch has',
+      name: 'got no readable response, calling it a network or browser-policy failure',
       answer: () => Promise.reject(new TypeError('Failed to fetch')),
       error:
-        'The Slack page in tab 65 failed download: Slack could not be reached for the file: the request failed before a response reached the page, which a network error or the browser refusing the cross-origin read both cause',
+        'The Slack page in tab 65 failed download: Slack could not be reached for the file: the request failed before a readable response reached the page, as a network or browser-policy failure (a connection error or a refused cross-origin read, for example) causes',
     },
   ]
 

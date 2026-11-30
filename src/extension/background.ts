@@ -157,7 +157,7 @@ const PAGE_FAILURE_TEXT: Readonly<Record<SlackPageFailure, string>> = {
   'api-refused': "Slack's Web API refused the call",
   'api-no-answer': "Slack's Web API answered no JSON object with a boolean ok",
   'file-unreachable':
-    'Slack could not be reached for the file: the request failed before a response reached the page, which a network error or the browser refusing the cross-origin read both cause',
+    'Slack could not be reached for the file: the request failed before a readable response reached the page, as a network or browser-policy failure (a connection error or a refused cross-origin read, for example) causes',
   'file-refused': 'Slack refused the file',
   'file-bytes-lost': "The file's bytes did not arrive",
   'upload-unreachable': 'The upload URL could not be reached or answered a redirect',

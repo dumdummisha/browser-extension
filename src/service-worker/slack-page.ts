@@ -43,7 +43,7 @@ export type SlackPageCommand =
 // - file-unreachable, file-refused, file-bytes-lost: a private file gave the page no response (none came, or the
 //   browser kept it from the page, as it does a cross-origin response that does not allow the page's origin), a status
 //   other than 2xx, or its bytes did not arrive. A rejected fetch gives the page no reason, so the page cannot tell
-//   which of the two kept the response.
+//   which network or browser-policy failure kept the response.
 // - upload-unreachable: the upload URL got no response, or answered a redirect, which is refused
 // - uncaught: any other error
 const SLACK_PAGE_FAILURES = [
@@ -69,8 +69,15 @@ export type SlackPageFailure = (typeof SLACK_PAGE_FAILURES)[number]
 const HttpStatusSchema = z.number().int().min(100).max(599)
 
 // Where a response came from, as a URL's scheme and host (with its port, if any): never its path or query, which can
-// carry a signature.
-const ResponseHostSchema = z.string().regex(/^[a-z][a-z0-9+.-]*:\/\/[a-z0-9.:[\]-]+$/u)
+// carry a signature. Checked by parsing: the text must be exactly the scheme and host the URL parser serializes, with a
+// host, so no userinfo, path, query, fragment or malformed host passes.
+const isSchemeAndHost = (text: string): boolean => {
+  const parsed = URL.parse(text)
+
+  return parsed !== null && parsed.host !== '' && text === `${parsed.protocol}//${parsed.host}`
+}
+
+const ResponseHostSchema = z.string().refine(isSchemeAndHost)
 
 // What a command answers, checked when it comes back, since the page's own scripts run in the same world. A command
 // that did not complete answers failed with its code, and with the HTTP status of the refusal for api-refused and

@@ -577,7 +577,7 @@ describe('[host] Relay - client handshake', () => {
     await roundTrip(relay, client)
   })
 
-  for (const revision of [PROTOCOL_REVISION - 1, PROTOCOL_REVISION + 1]) {
+  for (const revision of [1, 2, PROTOCOL_REVISION + 1]) {
     it(`should refuse a client of revision ${revision} with its diagnostic and end its connection`, async (context) => {
       // Arrange
       const relay = await startRelay(context)
@@ -683,7 +683,8 @@ describe('[host] Relay - client handshake', () => {
 
 describe('[host] Relay - extension handshake', () => {
   for (const [revision, recovery] of [
-    [PROTOCOL_REVISION - 1, 'update-extension'],
+    [1, 'update-extension'],
+    [2, 'update-extension'],
     [PROTOCOL_REVISION + 1, 'update-app'],
   ] as const) {
     it(`should answer an extension of revision ${revision} with its diagnostic, which says ${recovery}`, async (context) => {

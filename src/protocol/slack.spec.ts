@@ -4,6 +4,8 @@ import {
   chunkCount,
   chunkRange,
   FILE_CHUNK_BYTES,
+  FILE_DOWNLOAD_MAX_BYTES,
+  FILE_DOWNLOAD_MAX_PARTS,
   parseSlackAccountId,
   SLACK_BRIDGE_METHODS,
   slackAccountId,
@@ -133,5 +135,13 @@ describe('[protocol] File chunks', () => {
     assert.equal(chunkCount(FILE_CHUNK_BYTES), 1)
     assert.throws(() => chunkRange(1, FILE_CHUNK_BYTES), RangeError)
     assert.throws(() => chunkRange(0, 0), RangeError)
+  })
+})
+
+describe('[protocol] Download limit', () => {
+  it('should limit a download to a positive whole number of bytes, split into the parts that cover it', () => {
+    // Act + Assert
+    assert.equal(Number.isSafeInteger(FILE_DOWNLOAD_MAX_BYTES) && FILE_DOWNLOAD_MAX_BYTES > 0, true)
+    assert.equal(FILE_DOWNLOAD_MAX_PARTS, chunkCount(FILE_DOWNLOAD_MAX_BYTES))
   })
 })

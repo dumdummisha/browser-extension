@@ -73,7 +73,8 @@ describe('[service-worker] Host handshake', () => {
   })
 
   for (const [revision, recovery] of [
-    [PROTOCOL_REVISION - 1, 'update-app'],
+    [1, 'update-app'],
+    [2, 'update-app'],
     [PROTOCOL_REVISION + 1, 'update-extension'],
   ] as const) {
     it(`should tell a host of revision ${revision} to ${recovery}, and hand nothing on after`, () => {

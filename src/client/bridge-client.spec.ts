@@ -429,7 +429,7 @@ describe('[client] Bridge client - handshake', () => {
     assert.deepEqual(client.bridgeState(), { connection: 'ready', incompatibility: null })
   })
 
-  for (const revision of [PROTOCOL_REVISION - 1, PROTOCOL_REVISION + 1]) {
+  for (const revision of [1, 2, PROTOCOL_REVISION + 1]) {
     it(`should fail with the diagnostic against a host of revision ${revision}, and tell the host`, async (context) => {
       // Arrange
       const socketPath = await tempSocketPath(context)

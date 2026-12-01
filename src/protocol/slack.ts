@@ -188,12 +188,30 @@ export const SlackAnswerSchema = z.looseObject({ ok: z.boolean(), error: z.strin
 
 export type SlackAnswer = z.infer<typeof SlackAnswerSchema>
 
-// Files cross native messaging in chunks of this many bytes, base64 in a frame, which keeps every frame the app sends
-// under HOST_MESSAGE_MAX_BYTES with room for the envelope.
+// Uploads cross native messaging in chunks of this many bytes, and downloads in parts of the same size, base64 in a
+// frame, which keeps every frame the app sends under HOST_MESSAGE_MAX_BYTES with room for the envelope.
 export const FILE_CHUNK_BYTES = 512 * 1024
 const BASE64_CHUNK_MAX = Math.ceil(FILE_CHUNK_BYTES / 3) * 4
 
 export const chunkCount = (byteLength: number): number => Math.ceil(byteLength / FILE_CHUNK_BYTES)
+
+// The most decoded bytes one download may carry. The extension counts a file's body as it reads it and stops at the
+// first read that would pass this; the app refuses a file Slack states as larger before its download starts.
+// PENDING THE OWNER'S DECISION (asked 2026-12-01): this value is the recommendation, not yet his. Do not merge before it is.
+export const FILE_DOWNLOAD_MAX_BYTES = 250 * 1024 * 1024
+
+// The parts the largest download takes, which bounds a part's index on the wire.
+export const FILE_DOWNLOAD_MAX_PARTS = chunkCount(FILE_DOWNLOAD_MAX_BYTES)
+
+// A download part's index, and its bytes as strict padded base64: 1 to FILE_CHUNK_BYTES bytes, though a string of the
+// longest length can decode to one byte more, so the client checks the decoded length too.
+export const FilePartIndexSchema = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(FILE_DOWNLOAD_MAX_PARTS - 1)
+
+export const FilePartDataSchema = z.base64().min(4).max(BASE64_CHUNK_MAX)
 
 // The bytes chunk index covers in a file of byteLength bytes: start inclusive, end exclusive.
 export const chunkRange = (index: number, byteLength: number): { readonly start: number; readonly end: number } => {

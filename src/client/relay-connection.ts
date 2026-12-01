@@ -36,13 +36,15 @@ export class BridgeIncompatibleError extends BridgeError {
   }
 }
 
-interface IPendingCall {
+export interface IPendingCall {
   readonly method: string
   readonly resolve: (result: unknown) => void
   readonly reject: (error: Error) => void
   // Stops the call's timer and stops listening to its caller's signal, once the call is answered or its connection
   // closed.
   readonly release: () => void
+  // Takes each part of the reply; only a download has it (download-stream.ts).
+  readonly part?: (part: Extract<RelayMessage, { type: 'reply-part' }>) => void
 }
 
 interface IRelayConnectionEvents {

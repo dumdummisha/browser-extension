@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import type { Socket } from 'node:net'
 import { join } from 'node:path'
-import { PassThrough } from 'node:stream'
+import { PassThrough, type Readable } from 'node:stream'
+import { buffer } from 'node:stream/consumers'
 import { describe, it, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { COMPONENT_VERSION } from '../host/component-version.js'
@@ -18,9 +19,9 @@ import { temporaryDirectory } from '../module/testing.js'
 import type { BridgeEvent } from '../protocol/events.js'
 import { createLineReader, encodeFrame, encodeLine } from '../protocol/framing.js'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
-import { slackEventKey } from '../protocol/slack.js'
+import { FILE_CHUNK_BYTES, FILE_DOWNLOAD_MAX_BYTES, FILE_DOWNLOAD_MAX_PARTS, slackEventKey } from '../protocol/slack.js'
 import type { BridgeStatus } from '../protocol/status.js'
-import { BridgeClient, BridgeIncompatibleError, type IBridgeState } from './bridge-client.js'
+import { BridgeClient, BridgeIncompatibleError, FileTooLargeError, type IBridgeState } from './bridge-client.js'
 
 const ACCOUNT = { teamId: 'T0EXAMPLE1', userId: 'U0EXAMPLE1' }
 // The request timeout of a client in these tests, well inside the test runner's timeout.
@@ -421,6 +422,313 @@ const diagnosticOf = async (rejecting: Promise<unknown>): Promise<unknown> => {
 
   return error.diagnostic
 }
+
+const FILE_URL = 'https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/notes.txt'
+
+// Bytes whose values count up, so their order shows.
+const counting = (length: number, from = 0): Buffer => Buffer.from(Array.from({ length }, (_, at) => (from + at) % 251))
+
+const partOf = (id: number, index: number, bytes: Uint8Array): Readonly<Record<string, unknown>> => ({
+  type: 'reply-part',
+  id,
+  index,
+  data: Buffer.from(bytes).toString('base64'),
+})
+
+// The error a stream was destroyed with, once it closes.
+const errorOf = (stream: Readable): Promise<unknown> =>
+  stream.closed
+    ? Promise.resolve(stream.errored)
+    : new Promise((resolve) => {
+        stream.once('close', () => resolve(stream.errored))
+      })
+
+// The method of the request the extension got next.
+const methodOf = async (extension: IExtensionEnd): Promise<unknown> => {
+  const request = await extension.next()
+  assert.ok(typeof request === 'object' && request !== null && 'method' in request)
+
+  return request.method
+}
+
+// A relay of the test's own that greets a client as ready and answers its first request, once the client's hello and
+// that request came, with lines, all in one write.
+const answeringRelay = async (context: TestContext, lines: readonly unknown[]): Promise<string> => {
+  const socketPath = await tempSocketPath(context)
+
+  await startFakeRelay(context, socketPath, (socket) => {
+    let received = 0
+
+    socket.on(
+      'data',
+      createLineReader(() => {
+        received += 1
+        if (received === 2) {
+          socket.write(lines.map((line) => encodeLine(line)).join(''))
+        }
+      })
+    )
+
+    socket.write(`${encodeLine(hostHello(PROTOCOL_REVISION))}${encodeLine(READY_LEG)}`)
+  })
+
+  return socketPath
+}
+
+describe('[client] Bridge client - downloads', () => {
+  it('should stream a file part by part as it is read, acking each part, and send no cancel at its end', async (context) => {
+    // Arrange
+    const { client, extension } = await startClient(context)
+    const downloading = client.download(ACCOUNT, FILE_URL)
+    const request = await extension.next()
+    fromExtension(extension, partOf(1, 0, counting(FILE_CHUNK_BYTES)))
+    const read = buffer(await downloading)
+
+    // Act
+    const firstAck = await extension.next()
+    fromExtension(extension, partOf(1, 1, counting(10, FILE_CHUNK_BYTES)))
+    const secondAck = await extension.next()
+    fromExtension(extension, { type: 'reply', id: 1, result: { ok: true, byteLength: FILE_CHUNK_BYTES + 10 } })
+
+    // Assert
+    assert.partialDeepStrictEqual(request, {
+      type: 'request',
+      id: 1,
+      method: 'slackDownload',
+      params: { account: ACCOUNT, url: FILE_URL },
+    })
+
+    assert.deepEqual(
+      [firstAck, secondAck],
+      [
+        { type: 'part-ack', id: 1, index: 0 },
+        { type: 'part-ack', id: 1, index: 1 },
+      ]
+    )
+
+    assert.deepEqual(await read, counting(FILE_CHUNK_BYTES + 10))
+    const next = client.tab('closeTab', { tabId: 4 })
+    assert.equal(await methodOf(extension), 'closeTab')
+    fromExtension(extension, { type: 'reply', id: 2, result: { tabId: 4 } })
+    assert.deepEqual(await next, { tabId: 4 })
+  })
+
+  it('should send no ack for a full first part nobody reads, and cancel the download when its timeout passes', async (context) => {
+    // Arrange
+    const socketPath = await tempSocketPath(context)
+    const extension = await openRelay(context, socketPath, null)
+    fromExtension(extension, EXTENSION_HELLO)
+    const timeoutMs = 300
+    const { client } = createClient(context, socketPath, timeoutMs)
+    const downloading = client.download(ACCOUNT, FILE_URL)
+    await extension.next()
+    fromExtension(extension, partOf(1, 0, counting(FILE_CHUNK_BYTES)))
+    const stream = await downloading
+
+    // Act
+    const next = await extension.next()
+
+    // Assert
+    assert.deepEqual(next, { type: 'cancel', id: 1 })
+    const error = await errorOf(stream)
+    assert.ok(error instanceof Error)
+    assert.equal(error.message, 'The extension did not answer slackDownload within 300ms')
+  })
+
+  it('should complete a short file nobody reads, keeping its bytes for a later read', async (context) => {
+    // Arrange
+    const { client, extension } = await startClient(context)
+    const downloading = client.download(ACCOUNT, FILE_URL)
+    await extension.next()
+    fromExtension(extension, partOf(1, 0, counting(10)))
+    const stream = await downloading
+
+    // Act
+    const ack = await extension.next()
+    fromExtension(extension, { type: 'reply', id: 1, result: { ok: true, byteLength: 10 } })
+    await drained()
+
+    // Assert
+    assert.deepEqual(ack, { type: 'part-ack', id: 1, index: 0 })
+    assert.deepEqual(await buffer(stream), counting(10))
+  })
+
+  it('should refuse a file past the limit before any part with FileTooLargeError', async (context) => {
+    // Arrange
+    const { client, extension } = await startClient(context)
+    const downloading = client.download(ACCOUNT, FILE_URL)
+    await extension.next()
+
+    // Act
+    fromExtension(extension, {
+      type: 'reply',
+      id: 1,
+      result: {
+        ok: false,
+        failure: 'file-too-large',
+        limitBytes: FILE_DOWNLOAD_MAX_BYTES,
+        receivedBytes: FILE_DOWNLOAD_MAX_BYTES + 1,
+      },
+    })
+
+    // Assert
+    await assert.rejects(downloading, (error) => error instanceof FileTooLargeError)
+  })
+
+  for (const [name, terminal, expected] of [
+    [
+      'an error',
+      { type: 'reply', id: 1, error: 'The caller gave up after 524288 bytes of the file had arrived' },
+      {
+        name: 'BridgeError',
+        message: 'The extension failed slackDownload: The caller gave up after 524288 bytes of the file had arrived',
+      },
+    ],
+    [
+      'a too-large refusal',
+      {
+        type: 'reply',
+        id: 1,
+        result: {
+          ok: false,
+          failure: 'file-too-large',
+          limitBytes: FILE_DOWNLOAD_MAX_BYTES,
+          receivedBytes: FILE_DOWNLOAD_MAX_BYTES + 1,
+        },
+      },
+      { name: 'FileTooLargeError' },
+    ],
+  ] as const) {
+    it(`should keep ${name} that comes in the same read as a part for the stream's later reader`, async (context) => {
+      // Arrange
+      const socketPath = await answeringRelay(context, [partOf(1, 0, counting(FILE_CHUNK_BYTES)), terminal])
+      const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
+
+      // Act
+      const stream = await client.download(ACCOUNT, FILE_URL)
+      await drained()
+
+      // Assert
+      await assert.rejects(buffer(stream), expected)
+    })
+  }
+
+  for (const [name, part] of [
+    ['data that is not base64', { type: 'reply-part', id: 1, index: 0, data: 'not base64!' }],
+    ['an index past the largest download', partOf(1, FILE_DOWNLOAD_MAX_PARTS, counting(10))],
+  ] as const) {
+    it(`should close the connection and fail every call on a part with ${name}`, async (context) => {
+      // Arrange - the download and a tab command wait on the one connection
+      const socketPath = await tempSocketPath(context)
+
+      const relay = await startFakeRelay(context, socketPath, (socket) => {
+        socket.write(`${encodeLine(hostHello(PROTOCOL_REVISION))}${encodeLine(READY_LEG)}`)
+      })
+
+      const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
+      const downloading = client.download(ACCOUNT, FILE_URL)
+      const socket = await relay.connections.next()
+      await relay.received.next()
+      await relay.received.next()
+      const closing = client.tab('closeTab', { tabId: 4 })
+      await relay.received.next()
+
+      // Act
+      socket.write(encodeLine(part))
+
+      // Assert
+      const closed = {
+        name: 'BridgeError',
+        message: 'The browser bridge closed (the browser quit or the extension reloaded)',
+      }
+      await assert.rejects(downloading, closed)
+      await assert.rejects(closing, closed)
+    })
+  }
+
+  it('should fail and cancel only the download whose part breaks its sequence', async (context) => {
+    // Arrange
+    const { client, extension } = await startClient(context)
+    const downloading = client.download(ACCOUNT, FILE_URL)
+    await extension.next()
+    const closing = client.tab('closeTab', { tabId: 4 })
+    await extension.next()
+
+    const failed = assert.rejects(downloading, {
+      name: 'BridgeError',
+      message: 'The extension sent a download part that breaks the protocol (part 1 came where part 0 was due)',
+    })
+
+    // Act
+    fromExtension(extension, partOf(1, 1, counting(10)))
+    const cancel = await extension.next()
+    fromExtension(extension, { type: 'reply', id: 2, result: { tabId: 4 } })
+
+    // Assert
+    assert.deepEqual(cancel, { type: 'cancel', id: 1 })
+    await failed
+    assert.deepEqual(await closing, { tabId: 4 })
+  })
+
+  it('should fail and cancel a call that downloads nothing when a part comes for it', async (context) => {
+    // Arrange
+    const { client, extension } = await startClient(context)
+    const closing = client.tab('closeTab', { tabId: 4 })
+    await extension.next()
+
+    const failed = assert.rejects(closing, {
+      name: 'BridgeError',
+      message: 'The extension sent a download part for closeTab, which downloads nothing',
+    })
+
+    // Act
+    fromExtension(extension, partOf(1, 0, counting(10)))
+    const cancel = await extension.next()
+
+    // Assert
+    assert.deepEqual(cancel, { type: 'cancel', id: 1 })
+    await failed
+  })
+
+  it("should fail a stream after its first part when the browser's pipe ends", async (context) => {
+    // Arrange
+    const { client, extension } = await startClient(context)
+    const downloading = client.download(ACCOUNT, FILE_URL)
+    await extension.next()
+    fromExtension(extension, partOf(1, 0, counting(FILE_CHUNK_BYTES)))
+    const stream = await downloading
+
+    // Act
+    extension.input.end()
+
+    // Assert
+    await assert.rejects(buffer(stream), {
+      name: 'BridgeError',
+      message: 'The browser bridge closed (the browser quit or the extension reloaded)',
+    })
+  })
+
+  it('should fail a stream after its first part when the relay finds the bridge incompatible', async (context) => {
+    // Arrange
+    const diagnostic = {
+      type: 'bridge-incompatible',
+      reason: 'revision-mismatch',
+      leg: 'extension-host',
+      local: { role: 'host', protocolRevision: PROTOCOL_REVISION, componentVersion: HOST_VERSION },
+      peer: { role: 'extension', protocolRevision: 1, componentVersion: '1.2.3' },
+      recovery: 'update-extension',
+    }
+
+    const socketPath = await answeringRelay(context, [partOf(1, 0, counting(FILE_CHUNK_BYTES)), diagnostic])
+    const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
+
+    // Act
+    const stream = await client.download(ACCOUNT, FILE_URL)
+
+    // Assert
+    await assert.rejects(buffer(stream), (error) => error instanceof BridgeIncompatibleError)
+  })
+})
 
 describe('[client] Bridge client - handshake', () => {
   it('should say hello as a client of its package version before anything else', async (context) => {

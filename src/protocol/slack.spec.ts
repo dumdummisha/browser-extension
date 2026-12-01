@@ -144,4 +144,30 @@ describe('[protocol] Download limit', () => {
     assert.equal(Number.isSafeInteger(FILE_DOWNLOAD_MAX_BYTES) && FILE_DOWNLOAD_MAX_BYTES > 0, true)
     assert.equal(FILE_DOWNLOAD_MAX_PARTS, chunkCount(FILE_DOWNLOAD_MAX_BYTES))
   })
+
+  it('should answer a download with its length up to the limit, or a refusal naming the limit and more bytes than it', () => {
+    // Arrange
+    const result = (answer: unknown): boolean => SLACK_BRIDGE_METHODS.slackDownload.result.safeParse(answer).success
+    const refusal = { ok: false, failure: 'file-too-large', limitBytes: FILE_DOWNLOAD_MAX_BYTES }
+
+    // Act
+    const answers = [
+      result({ ok: true, byteLength: 0 }),
+      result({ ok: true, byteLength: FILE_DOWNLOAD_MAX_BYTES }),
+      result({ ok: true, byteLength: FILE_DOWNLOAD_MAX_BYTES + 1 }),
+      result({ ok: true, byteLength: 1, downloadId: '5b0d7e3a-9c41-4f2e-8a6b-1d2c3e4f5a6b' }),
+      result({ ...refusal, receivedBytes: FILE_DOWNLOAD_MAX_BYTES + 1 }),
+      result({ ...refusal, receivedBytes: FILE_DOWNLOAD_MAX_BYTES }),
+      result({ ...refusal, limitBytes: FILE_DOWNLOAD_MAX_BYTES - 1, receivedBytes: FILE_DOWNLOAD_MAX_BYTES + 1 }),
+      result({ ...refusal, failure: 'file-refused', receivedBytes: FILE_DOWNLOAD_MAX_BYTES + 1 }),
+    ]
+
+    // Assert
+    assert.deepEqual(answers, [true, true, false, false, true, false, false, false])
+  })
+
+  it('should no longer have a method that pulls a downloaded file chunk by chunk', () => {
+    // Act + Assert
+    assert.equal(Object.hasOwn(SLACK_BRIDGE_METHODS, 'slackDownloadChunk'), false)
+  })
 })

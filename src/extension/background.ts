@@ -6,6 +6,8 @@ import {
   type CaptureHealth,
   chunkCount,
   chunkRange,
+  type DownloadResult,
+  FILE_DOWNLOAD_MAX_BYTES,
   NO_SLACK_TAB_ERROR,
   type PreparedUpload,
   SLACK_BRIDGE_METHODS,
@@ -112,9 +114,8 @@ const postOn = (link: INativeLink, frame: ExtensionFrame): void => {
   }
 }
 
-// Files on their way through the extension, by the id of their transfer: a download until its last chunk is pulled,
-// and an upload's pushed chunks until it is prepared. A service worker restart drops them, and the app starts over.
-const downloads = new Map<string, Uint8Array>()
+// An upload's pushed chunks, by the id of its transfer, until it is prepared. A service worker restart drops them, and
+// the app starts over.
 const uploads = new Map<string, Map<number, string>>()
 
 // Every request the transport sends Slack, at a person's pace.
@@ -557,34 +558,56 @@ const uploadToSlack = (
     return preparedUploadOf(uploaded, ticket.fileId)
   })
 
-// What each failure code of a download says (slack-download.ts SlackDownloadFailure). Worded here, so no error quotes a
-// response.
-const DOWNLOAD_FAILURE_TEXT: Readonly<Record<SlackDownloadFailure, string>> = {
-  'deadline-passed': PAGE_FAILURE_TEXT['deadline-passed'],
-  'file-unreachable':
+// What each failure code of a download says, with the bytes that had arrived (slack-download.ts SlackDownloadFailure).
+// Worded here, so no error quotes a response.
+const DOWNLOAD_FAILURE_TEXT: Readonly<Record<SlackDownloadFailure, (receivedBytes: number) => string>> = {
+  'deadline-passed': () => PAGE_FAILURE_TEXT['deadline-passed'],
+  'caller-gone': () => "The caller gave up before the file's request went out, so nothing was sent",
+  'file-unreachable': () =>
     'Slack could not be reached for the file: no response came, as a network failure or a request the browser blocked causes (a connection error, for example)',
-  'file-refused': 'Slack refused the file',
-  'file-bytes-lost': "The file's bytes did not arrive",
+  'file-refused': () => 'Slack refused the file',
+  'file-bytes-lost': (receivedBytes) =>
+    `The file's bytes stopped arriving after ${receivedBytes} bytes, so no complete file was returned`,
+  'part-undelivered': (receivedBytes) =>
+    `A part of the file could not be passed to the native host after ${receivedBytes} bytes had arrived, so the download was stopped`,
+  'transfer-deadline-passed': (receivedBytes) =>
+    `The caller's deadline passed after ${receivedBytes} bytes of the file had arrived, so the download was stopped and no complete file was returned`,
+  'transfer-abandoned': (receivedBytes) =>
+    `The caller gave up after ${receivedBytes} bytes of the file had arrived, so the download was stopped`,
 }
 
-// The file's bytes, unless the download failed, which becomes an error worded from its code and status, or from the
-// scheme and host a response from elsewhere came from, or that the browser gave no address that reads.
-const downloadedBytes = (result: SlackDownloadResult): Uint8Array => {
+// The download's answer: the file's length, or the refusal of a file that passed the limit. Any other end becomes an
+// error worded from its code, bytes and status, or from the scheme and host a response from elsewhere came from, or
+// that the browser gave no address that reads.
+const downloadResultOf = (result: SlackDownloadResult): DownloadResult => {
+  if (result.kind === 'file') {
+    return { ok: true, byteLength: result.byteLength }
+  }
+
+  if (result.kind === 'too-large') {
+    return {
+      ok: false,
+      failure: 'file-too-large',
+      limitBytes: FILE_DOWNLOAD_MAX_BYTES,
+      receivedBytes: result.receivedBytes,
+    }
+  }
+
   if (result.kind === 'failed') {
     const refusal = result.status === null ? '' : ` (HTTP ${result.status})`
-    throw new Error(`${DOWNLOAD_FAILURE_TEXT[result.failure]}${refusal}`)
+    throw new Error(`${DOWNLOAD_FAILURE_TEXT[result.failure](result.receivedBytes)}${refusal}`)
   }
 
-  if (result.kind === 'file-redirected') {
-    throw new Error(
-      result.endedAt === null
-        ? 'The response for the file came from an address that does not read as a URL with a host, so its bytes were not taken'
-        : `Slack redirected the file to ${result.endedAt}, away from https://files.slack.com, so its bytes were not taken`
-    )
-  }
-
-  return result.bytes
+  throw new Error(
+    result.endedAt === null
+      ? 'The response for the file came from an address that does not read as a URL with a host, so its bytes were not taken'
+      : `Slack redirected the file to ${result.endedAt}, away from https://files.slack.com, so its bytes were not taken`
+  )
 }
+
+// A download whose request never went out, which leaves its workspace no gap.
+const isUnsent = (result: SlackDownloadResult): boolean =>
+  result.kind === 'failed' && (result.failure === 'deadline-passed' || result.failure === 'caller-gone')
 
 const noSlackTab = (account: SlackAccount): Error =>
   new Error(`${NO_SLACK_TAB_ERROR}: no open Slack tab is signed in as ${slackAccountId(account)}`)
@@ -630,8 +653,14 @@ const assertEligible = async (account: SlackAccount): Promise<void> => {
 // A private file, fetched by the service worker in a turn of the workspace's pace, and only for an account eligible
 // for it (assertEligible): when the turn starts, so a download no tab would make waits no gap, and again right before
 // the fetch, after the gap, where the page that ran a download used to check its account and session. A download for
-// an account no longer eligible, or whose deadline passed, sends nothing.
-const downloadFromSlack = (account: SlackAccount, url: string, abandonment: IAbandonment): Promise<Uint8Array> =>
+// an account no longer eligible, or whose caller gave up or whose deadline passed before the fetch, sends nothing. The
+// turn lasts until the file's last part was acknowledged or the download stopped, at the latest its deadline.
+const downloadFromSlack = (
+  account: SlackAccount,
+  url: string,
+  abandonment: IAbandonment,
+  parts: IPartChannel
+): Promise<DownloadResult> =>
   pace.turn(account.teamId, abandonment, async (send) => {
     await assertEligible(account)
 
@@ -643,15 +672,15 @@ const downloadFromSlack = (account: SlackAccount, url: string, abandonment: IAba
         throw error
       }
 
-      const fetched = await fetchSlackFile(url, abandonment.deadline)
-      if (fetched.kind === 'failed' && fetched.failure === 'deadline-passed') {
+      const fetched = await fetchSlackFile(url, abandonment, parts)
+      if (isUnsent(fetched)) {
         unsent()
       }
 
       return fetched
     })
 
-    return downloadedBytes(result)
+    return downloadResultOf(result)
   })
 
 const slackHandlers: Handlers = {
@@ -660,30 +689,10 @@ const slackHandlers: Handlers = {
 
     return callSlack(account, method, params, abandonment)
   },
-  slackDownload: async (raw, abandonment) => {
+  slackDownload: (raw, abandonment, parts) => {
     const { account, url } = SLACK_BRIDGE_METHODS.slackDownload.params.parse(raw)
-    const bytes = await downloadFromSlack(account, url, abandonment)
-    const downloadId = crypto.randomUUID()
 
-    if (bytes.byteLength > 0) {
-      downloads.set(downloadId, bytes)
-    }
-
-    return { downloadId, byteLength: bytes.byteLength }
-  },
-  slackDownloadChunk: (raw) => {
-    const { downloadId, index } = SLACK_BRIDGE_METHODS.slackDownloadChunk.params.parse(raw)
-    const bytes = downloads.get(downloadId)
-    if (bytes === undefined) {
-      throw new Error(`No download ${downloadId} is held: its last chunk was pulled, or it never started`)
-    }
-
-    const { start, end } = chunkRange(index, bytes.byteLength)
-    if (end === bytes.byteLength) {
-      downloads.delete(downloadId)
-    }
-
-    return { data: bytes.subarray(start, end).toBase64() }
+    return downloadFromSlack(account, url, abandonment, parts)
   },
   slackUploadChunk: (raw) => {
     const { uploadId, index, data } = SLACK_BRIDGE_METHODS.slackUploadChunk.params.parse(raw)

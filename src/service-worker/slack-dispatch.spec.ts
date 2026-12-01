@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it, type Mock, type TestContext } from 'node:test'
+import { FILE_CHUNK_BYTES } from '../protocol/slack.js'
 import type { SlackPageCommand } from './slack-page.js'
 import { chromeEvent, emit, fakeWebRequest, HOST_HELLO, type IChromeEvent, settled, tick } from './testing.js'
 
@@ -61,11 +62,32 @@ interface IFakeBrowser {
   runInPage: (tab: IFakeTab, command: SlackPageCommand, run: () => Promise<unknown>) => Promise<unknown>
 }
 
-// The native port of the worker under test, and the replies waiting for its answers.
+// A download part the worker posted.
+interface IPostedPart {
+  readonly id: number
+  readonly index: number
+  readonly data: string
+}
+
+// The worker's latest native port (its messages and its disconnect), its reconnect alarm, the replies waiting for its
+// answers, every part it posted, and whether each part is acknowledged as soon as it is posted, as a client reading its
+// stream does; the ack comes on the port the part came on, after the worker's own work, since a port's message never
+// arrives inside the code that posts.
 interface IWorkerPort {
   portMessages: IChromeEvent
+  disconnect: IChromeEvent
+  alarm: IChromeEvent
   replies: Map<number, (reply: unknown) => void>
+  parts: IPostedPart[]
+  isAcking: boolean
 }
+
+// A frame the worker posts on its port: a reply, a part of a download's reply, or what the handshake and the listener
+// get (its hello, events, status), which no test here reads.
+type PostedFrame =
+  | { readonly type: 'reply'; readonly id: number }
+  | ({ readonly type: 'reply-part' } & IPostedPart)
+  | { readonly type: 'hello' | 'event' | 'status' | 'bridge-incompatible' }
 
 const SLACK_ORIGIN = 'https://app.slack.com'
 const API_ORIGIN = 'https://example.slack.com'
@@ -95,7 +117,14 @@ const VERSION_B = '1794800001'
 const runAtOnce: IFakeBrowser['runInPage'] = (_tab, _command, run) => run()
 
 const browser: IFakeBrowser = { tabs: [], handOvers: [], relayReads: [], injections: [], runInPage: runAtOnce }
-const workerPort: IWorkerPort = { portMessages: chromeEvent(), replies: new Map() }
+const workerPort: IWorkerPort = {
+  portMessages: chromeEvent(),
+  disconnect: chromeEvent(),
+  alarm: chromeEvent(),
+  replies: new Map(),
+  parts: [],
+  isAcking: true,
+}
 let workers = 0
 
 // The page whose globals a running command reads. Pages run one command at a time, so no command reads another tab's
@@ -191,18 +220,44 @@ const sendMessage = (tabId: number, message: unknown, options?: { readonly docum
 
 // A fresh Chrome for a fresh worker: its events are its own, so a worker of an earlier test hears none of them.
 const fakeChrome = (): object => {
-  const portMessages = chromeEvent()
   const replies = new Map<number, (reply: unknown) => void>()
-  workerPort.portMessages = portMessages
+  const parts: IPostedPart[] = []
+  const alarm = chromeEvent()
   workerPort.replies = replies
+  workerPort.parts = parts
+  workerPort.alarm = alarm
+  workerPort.isAcking = true
+
+  const postOn =
+    (portMessages: IChromeEvent) =>
+    (frame: PostedFrame): void => {
+      if (frame.type === 'reply') {
+        replies.get(frame.id)?.(frame)
+        return
+      }
+
+      if (frame.type !== 'reply-part') {
+        return
+      }
+
+      const { id, index, data } = frame
+      parts.push({ id, index, data })
+
+      if (workerPort.isAcking) {
+        queueMicrotask(() => emit(portMessages, { type: 'part-ack', id, index }))
+      }
+    }
 
   return {
     runtime: {
-      connectNative: () => ({
-        onMessage: portMessages,
-        onDisconnect: chromeEvent(),
-        postMessage: (reply: { readonly id: number }) => replies.get(reply.id)?.(reply),
-      }),
+      connectNative: () => {
+        const portMessages = chromeEvent()
+        const disconnect = chromeEvent()
+        workerPort.portMessages = portMessages
+        workerPort.disconnect = disconnect
+
+        return { onMessage: portMessages, onDisconnect: disconnect, postMessage: postOn(portMessages) }
+      },
       onMessage: chromeEvent(),
       getManifest: () => ({ name: 'Misha Browser', version: '1.2.3' }),
     },
@@ -218,7 +273,7 @@ const fakeChrome = (): object => {
     },
     scripting: { executeScript },
     webRequest: fakeWebRequest(),
-    alarms: { create: () => Promise.resolve(), onAlarm: chromeEvent() },
+    alarms: { create: () => Promise.resolve(), onAlarm: alarm },
   }
 }
 
@@ -932,14 +987,11 @@ const mockFileWithoutCors = (context: TestContext): { readonly fetches: number[]
   return { fetches }
 }
 
-const pulledText = async (reply: unknown, id: number): Promise<string> => {
-  const { result } = reply as { readonly result: { readonly downloadId: string } }
-  const chunk = (await ask(id, 'slackDownloadChunk', { downloadId: result.downloadId, index: 0 })) as {
-    readonly result: { readonly data: string }
-  }
-
-  return Buffer.from(chunk.result.data, 'base64').toString()
-}
+// The text of every part the worker posted for request id, in the order it posted them.
+const partsText = (id: number): string =>
+  Buffer.concat(
+    workerPort.parts.filter((part) => part.id === id).map(({ data }) => Buffer.from(data, 'base64'))
+  ).toString()
 
 describe('[extension] Slack dispatch - downloads', () => {
   it('should read a file Slack answers with no CORS headers, which a Slack page may not read, from the service worker', async (context) => {
@@ -952,8 +1004,8 @@ describe('[extension] Slack dispatch - downloads', () => {
     const reply = await ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
 
     // Assert
-    assert.partialDeepStrictEqual(reply, { type: 'reply', id: 1, result: { byteLength: FORCED_FILE.length } })
-    assert.equal(await pulledText(reply, 2), FORCED_FILE)
+    assert.deepEqual(reply, { type: 'reply', id: 1, result: { ok: true, byteLength: FORCED_FILE.length } })
+    assert.equal(partsText(1), FORCED_FILE)
     assert.equal(fetches.length, 1)
 
     assert.deepEqual(
@@ -1027,6 +1079,247 @@ describe('[extension] Slack dispatch - downloads', () => {
     })
 
     assert.equal(fetches.length, 1)
+  })
+})
+
+// A private file whose body the test feeds, at the address it was asked from. The fetch's signal errors the body, as a
+// browser's fetch does, and every fetch's signal is kept.
+interface IHeldFile {
+  readonly signals: AbortSignal[]
+  readonly feed: (bytes: Uint8Array) => void
+  readonly end: () => void
+}
+
+const mockHeldFile = (context: TestContext): IHeldFile => {
+  const signals: AbortSignal[] = []
+  const source: { controller: ReadableStreamDefaultController<Uint8Array> | null } = { controller: null }
+
+  context.mock.method(globalThis, 'fetch', (input: string, init: RequestInit & { signal: AbortSignal }) => {
+    signals.push(init.signal)
+
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        source.controller = controller
+      },
+    })
+
+    init.signal.addEventListener('abort', () => {
+      source.controller?.error(new DOMException('The fetch was aborted', 'AbortError'))
+    })
+
+    return Promise.resolve(answeredAt(input, new Response(body)))
+  })
+
+  return {
+    signals,
+    feed: (bytes) => source.controller?.enqueue(bytes),
+    end: () => source.controller?.close(),
+  }
+}
+
+const ack = (id: number, index: number): void => {
+  emit(workerPort.portMessages, { type: 'part-ack', id, index })
+}
+
+describe('[extension] Slack dispatch - a download in parts', () => {
+  it("should post each part on its request's id only after the ack of the one before, which no other ack grants", async (context) => {
+    // Arrange
+    const tab = await startOnTab(context, 71)
+    supplyBase64(context)
+    const file = mockHeldFile(context)
+    workerPort.isAcking = false
+    const reply = ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+    await until(() => file.signals.length === 1)
+    file.feed(new Uint8Array(2 * FILE_CHUNK_BYTES + 3).fill(1))
+    file.end()
+    await until(() => workerPort.parts.length === 1)
+
+    // Act - another request's ack, a wrong index, then the right one, a repeat of it, and the rest
+    ack(2, 0)
+    ack(1, 1)
+    await settled()
+    const afterWrongAcks = workerPort.parts.length
+    ack(1, 0)
+    await until(() => workerPort.parts.length === 2)
+    ack(1, 0)
+    await settled()
+    const afterRepeat = workerPort.parts.length
+    ack(1, 1)
+    await until(() => workerPort.parts.length === 3)
+    const beforeLastAck = await Promise.race([reply.then(() => true), settled().then(() => false)])
+    ack(1, 2)
+
+    // Assert
+    assert.deepEqual(await reply, { type: 'reply', id: 1, result: { ok: true, byteLength: 2 * FILE_CHUNK_BYTES + 3 } })
+    assert.deepEqual([afterWrongAcks, afterRepeat, beforeLastAck], [1, 2, false])
+
+    assert.deepEqual(
+      workerPort.parts.map(({ id, index, data }) => [id, index, Buffer.from(data, 'base64').length]),
+      [
+        [1, 0, FILE_CHUNK_BYTES],
+        [1, 1, FILE_CHUNK_BYTES],
+        [1, 2, 3],
+      ]
+    )
+  })
+
+  it('should stop the fetch of a download cancelled while it waits for an ack, and run the next one after a gap', async (context) => {
+    // Arrange
+    const tab = await startOnTab(context, 72)
+    supplyBase64(context)
+    const file = mockHeldFile(context)
+    workerPort.isAcking = false
+    const cancelled = ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+    await until(() => file.signals.length === 1)
+    file.feed(new Uint8Array(2 * FILE_CHUNK_BYTES))
+    await until(() => workerPort.parts.length === 1)
+
+    // Act
+    cancel(1)
+    const reply = await cancelled
+    workerPort.isAcking = true
+    const next = ask(2, 'slackDownload', { account: tab.account, url: FILE_URL })
+    await until(() => handedOver('eligibility').length === 3)
+    await settled()
+    await tick(context, GAP_MIN_MS - 1)
+    const beforeGap = file.signals.length
+    await tick(context, GAP_MAX_MS - GAP_MIN_MS + 1)
+    await until(() => file.signals.length === 2)
+    file.feed(new Uint8Array(3))
+    file.end()
+
+    // Assert
+    assert.deepEqual(reply, {
+      type: 'reply',
+      id: 1,
+      error: `The caller gave up after ${2 * FILE_CHUNK_BYTES} bytes of the file had arrived, so the download was stopped`,
+    })
+
+    assert.deepEqual([file.signals[0]?.aborted, beforeGap], [true, 1])
+    assert.deepEqual(await next, { type: 'reply', id: 2, result: { ok: true, byteLength: 3 } })
+    assert.deepEqual(
+      workerPort.parts.map(({ id }) => id),
+      [1, 2]
+    )
+  })
+
+  it('should stop the fetch of a download cancelled while its body stalls', async (context) => {
+    // Arrange
+    const tab = await startOnTab(context, 73)
+    supplyBase64(context)
+    const file = mockHeldFile(context)
+    const download = ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+    await until(() => file.signals.length === 1)
+    await settled()
+
+    // Act
+    cancel(1)
+
+    // Assert
+    assert.deepEqual(await download, {
+      type: 'reply',
+      id: 1,
+      error: 'The caller gave up after 0 bytes of the file had arrived, so the download was stopped',
+    })
+
+    assert.equal(file.signals[0]?.aborted, true)
+  })
+
+  it("should free the workspace's queue when the deadline passes while a download waits for an ack", async (context) => {
+    // Arrange
+    const tab = await startOnTab(context, 74)
+    supplyBase64(context)
+    const file = mockHeldFile(context)
+    workerPort.isAcking = false
+    const stalled = ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+    await until(() => file.signals.length === 1)
+    file.feed(new Uint8Array(FILE_CHUNK_BYTES + 1))
+    await until(() => workerPort.parts.length === 1)
+
+    // Act
+    await tick(context, DEADLINE - NOW)
+    const reply = await stalled
+    workerPort.isAcking = true
+    const next = ask(2, 'slackDownload', { account: tab.account, url: FILE_URL }, Date.now() + 60_000)
+    await until(() => handedOver('eligibility').length === 3)
+    await settled()
+    await tick(context, GAP_MAX_MS)
+    await until(() => file.signals.length === 2)
+    file.end()
+
+    // Assert
+    assert.deepEqual(reply, {
+      type: 'reply',
+      id: 1,
+      error: `The caller's deadline passed after ${FILE_CHUNK_BYTES + 1} bytes of the file had arrived, so the download was stopped and no complete file was returned`,
+    })
+
+    assert.deepEqual(await next, { type: 'reply', id: 2, result: { ok: true, byteLength: 0 } })
+  })
+
+  it('should leave no gap for a download whose caller gave up right before its fetch', async (context) => {
+    // Arrange - the caller cancels while the check right before the fetch runs
+    const tab = await startOnTab(context, 75)
+    supplyBase64(context)
+    const { fetches } = mockFileWithoutCors(context)
+    const release = holdInPage((command) => command.kind === 'eligibility' && handedOver('eligibility').length === 2)
+    const gone = ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+    await until(() => handedOver('eligibility').length === 2)
+
+    // Act
+    cancel(1)
+    release()
+    const reply = await gone
+    browser.runInPage = runAtOnce
+    const next = await ask(2, 'slackDownload', { account: tab.account, url: FILE_URL })
+
+    // Assert
+    assert.deepEqual(reply, {
+      type: 'reply',
+      id: 1,
+      error: "The caller gave up before the file's request went out, so nothing was sent",
+    })
+
+    assert.deepEqual(next, { type: 'reply', id: 2, result: { ok: true, byteLength: FORCED_FILE.length } })
+    assert.deepEqual(fetches, [NOW])
+  })
+
+  it('should stop a download and its wait for an ack when the native port drops, and start fresh on the next port', async (context) => {
+    // Arrange
+    const tab = await startOnTab(context, 76)
+    supplyBase64(context)
+    const file = mockHeldFile(context)
+    workerPort.isAcking = false
+    const dropped = ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+    await until(() => file.signals.length === 1)
+    file.feed(new Uint8Array(2 * FILE_CHUNK_BYTES))
+    await until(() => workerPort.parts.length === 1)
+
+    // Act
+    emit(workerPort.disconnect)
+    await until(() => file.signals[0]?.aborted === true)
+    emit(workerPort.alarm)
+    emit(workerPort.portMessages, HOST_HELLO)
+    workerPort.isAcking = true
+    const next = ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+    await until(() => handedOver('eligibility').length === 3)
+    await settled()
+    await tick(context, GAP_MAX_MS)
+    await until(() => file.signals.length === 2)
+    file.feed(new Uint8Array(5))
+    file.end()
+
+    // Assert - the dropped link's reply went nowhere, and its request posted no part after the drop
+    assert.deepEqual(await next, { type: 'reply', id: 1, result: { ok: true, byteLength: 5 } })
+    assert.equal(await Promise.race([dropped.then(() => true), settled().then(() => false)]), false)
+
+    assert.deepEqual(
+      workerPort.parts.map(({ id, index }) => [id, index]),
+      [
+        [1, 0],
+        [1, 0],
+      ]
+    )
   })
 })
 

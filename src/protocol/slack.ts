@@ -238,8 +238,26 @@ export const PreparedUploadSchema = z.discriminatedUnion('ok', [
 
 export type PreparedUpload = z.infer<typeof PreparedUploadSchema>
 
-// The bridge methods of a Slack tab, each with its params and its result. Downloads are pulled chunk by chunk after
-// slackDownload fetched the file. An upload takes two steps, so the app can record the file's id before anything is
+// What a download answers once its parts went out: the file's length, or the refusal of a file that passed the limit,
+// with the limit and the bytes that had arrived, the read that passed it included.
+export const DownloadResultSchema = z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true), byteLength: z.number().int().nonnegative().max(FILE_DOWNLOAD_MAX_BYTES) }),
+  z.strictObject({
+    ok: z.literal(false),
+    failure: z.literal('file-too-large'),
+    limitBytes: z.literal(FILE_DOWNLOAD_MAX_BYTES),
+    receivedBytes: z
+      .number()
+      .int()
+      .min(FILE_DOWNLOAD_MAX_BYTES + 1),
+  }),
+])
+
+export type DownloadResult = z.infer<typeof DownloadResultSchema>
+
+// The bridge methods of a Slack tab, each with its params and its result. slackDownload answers its file in reply-part
+// frames, each sent only after the client acknowledged the previous one, then the length or a too-large refusal. An
+// upload takes two steps, so the app can record the file's id before anything is
 // shared: the app pushes the bytes chunk by chunk under an id it chose, slackUploadPrepare asks Slack for an upload URL
 // and sends them (files.getUploadURLExternal, then the raw POST) and answers the file's id, and slackUploadFinish shares
 // exactly that file (files.completeUploadExternal), with the optional comment Slack posts with it, answering Slack's
@@ -258,11 +276,7 @@ export const SLACK_BRIDGE_METHODS = {
       account: SlackAccountSchema,
       url: z.url({ protocol: FILE_URL_PROTOCOL, hostname: FILE_URL_HOSTNAME }),
     }),
-    result: z.strictObject({ downloadId: TransferIdSchema, byteLength: z.number().int().nonnegative() }),
-  },
-  slackDownloadChunk: {
-    params: z.strictObject({ downloadId: TransferIdSchema, index: ChunkIndexSchema }),
-    result: z.strictObject({ data: ChunkDataSchema }),
+    result: DownloadResultSchema,
   },
   slackUploadChunk: {
     params: z.strictObject({ uploadId: TransferIdSchema, index: ChunkIndexSchema, data: ChunkDataSchema }),

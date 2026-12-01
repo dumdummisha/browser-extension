@@ -803,6 +803,75 @@ describe('[host] Relay - a client that reads slowly', () => {
   })
 })
 
+// The relay's own end of each connection a client makes from now on, in the order they come. Its listeners run after
+// the relay's, so an event seen here was handled by the relay first.
+const serverEnds = (relay: IRelay): IQueue<Socket> => {
+  const sockets = createQueue<Socket>()
+  relay.server.on('connection', sockets.put)
+
+  return sockets
+}
+
+describe('[host] Relay - a client that half-closes', () => {
+  it('should deliver the replies a slow client was already given, in order, then end, cancelling what is pending', async (context) => {
+    // Arrange - a large reply fills the socket, a second waits in the queue, and a third request is still pending
+    const relay = await startRelay(context)
+    const ends = serverEnds(relay)
+    const [slow, other] = [await connectClient(relay), await connectClient(relay)]
+    const slowEnd = await ends.next()
+    const ids = [
+      await requestFrom(relay, slow, 1),
+      await requestFrom(relay, slow, 2),
+      await requestFrom(relay, slow, 3),
+    ]
+    stopReading(slow)
+    const large = { ok: true, text: 'x'.repeat(FILE_CHUNK_BYTES) }
+    fromExtension(relay, { type: 'reply', id: ids[0], result: large })
+    fromExtension(relay, { type: 'reply', id: ids[1], result: { ok: true } })
+    await roundTrip(relay, other)
+    const readEnded = once(slowEnd, 'end')
+    const closed = closeOf(slow)
+
+    // Act
+    slow.socket.end()
+    await readEnded
+    const cancel = await relay.extension.next()
+    fromExtension(relay, { type: 'reply', id: ids[2], result: { ok: true } })
+    await roundTrip(relay, other)
+    slow.socket.resume()
+    await closed
+
+    // Assert - both replies it was given, in order, then its end, and nothing later
+    assert.deepEqual(cancel, { type: 'cancel', id: ids[2] })
+
+    assert.deepEqual(
+      [await slow.inbox.next(), await slow.inbox.next()],
+      [
+        { type: 'reply', id: 1, result: large },
+        { type: 'reply', id: 2, result: { ok: true } },
+      ]
+    )
+
+    assert.equal(slow.inbox.size(), 0)
+    await roundTrip(relay, other)
+  })
+
+  it('should end at once the connection of a client that half-closes with nothing queued or pending', async (context) => {
+    // Arrange
+    const relay = await startRelay(context)
+    const [leaving, other] = [await connectClient(relay), await connectClient(relay)]
+    const closed = closeOf(leaving)
+
+    // Act
+    leaving.socket.end()
+
+    // Assert
+    await closed
+    assert.equal(leaving.inbox.size(), 0)
+    await roundTrip(relay, other)
+  })
+})
+
 // The host's diagnostic for a leg, as the relay sends it.
 const hostDiagnostic = (
   reason: string,

@@ -69,9 +69,9 @@ type QueuedLine =
 
 // What a client is sent, in order, without writing past what its socket takes: while the socket is full its lines wait
 // in queue, and the next drain flushes them, waiting again at each write that fills the socket. flowing: lines go
-// straight to the socket; blocked: they queue; closing: the queue holds only the diagnostic and the end of a refused
-// connection, and admits nothing more; ended: the end went out; closed: the socket closed. Nothing is written once the
-// connection ended or closed.
+// straight to the socket; blocked: they queue; closing: the queue holds what goes before the end (a refused
+// connection's diagnostic, or what a client that half-closed was already given) and admits nothing more; ended: the end
+// went out; closed: the socket closed. Only the outbox ends the socket, and nothing is written once it ended or closed.
 class ClientOutbox {
   private state: 'flowing' | 'blocked' | 'closing' | 'ended' | 'closed' = 'flowing'
   private queue: QueuedLine[] = []
@@ -96,24 +96,33 @@ class ClientOutbox {
 
   // Ends the connection after the diagnostic, if any, discarding every line still waiting.
   public end(diagnostic: string | null): void {
-    if (this.state !== 'flowing' && this.state !== 'blocked') {
-      return
-    }
+    this.closeAfter(diagnostic === null ? [] : [{ kind: 'other', line: diagnostic }])
+  }
 
-    const isFlowing = this.state === 'flowing'
-    this.queue = diagnostic === null ? [{ kind: 'end' }] : [{ kind: 'other', line: diagnostic }, { kind: 'end' }]
-    this.state = 'closing'
-
-    // A blocked socket's pending drain flushes the queue; a flowing one has none, so it is flushed now.
-    if (isFlowing) {
-      this.flush()
-    }
+  // Ends the connection after every line still waiting, admitting nothing more.
+  public finish(): void {
+    this.closeAfter(this.queue)
   }
 
   public closed(): void {
     this.socket.off('drain', this.flush)
     this.queue = []
     this.state = 'closed'
+  }
+
+  private closeAfter(lines: readonly QueuedLine[]): void {
+    if (this.state !== 'flowing' && this.state !== 'blocked') {
+      return
+    }
+
+    const isFlowing = this.state === 'flowing'
+    this.queue = [...lines, { kind: 'end' }]
+    this.state = 'closing'
+
+    // A blocked socket's pending drain flushes the queue; a flowing one has none, so it is flushed now.
+    if (isFlowing) {
+      this.flush()
+    }
   }
 
   // Writes the waiting lines in order until the queue empties, the end goes out, or a write fills the socket again.
@@ -470,6 +479,17 @@ export const startNativeHostRelay = async ({
     client.outbox.end(diagnostic === null ? null : encodeLine(diagnostic))
   }
 
+  // A client that half-closed sends nothing more: it stops listening, its pending requests are given up and their
+  // queued parts dropped, and it gets the lines it was already given before its end.
+  const finishClient = (client: IClientConnection): void => {
+    if (listener === client) {
+      listener = null
+    }
+
+    cancelPending((request) => request.client === client)
+    client.outbox.finish()
+  }
+
   // Passes a part's ack on under the extension's id of the client's own pending request, so only the client that sent
   // the download can grant its next part; an ack of a request it does not hold is dropped.
   const ackPart = (client: IClientConnection, ack: Extract<ClientMessage, { type: 'part-ack' }>): void => {
@@ -636,7 +656,8 @@ export const startNativeHostRelay = async ({
   }
 
   // Each client's listeners go in before its hello, then the state of the extension leg follows.
-  const server = createServer((client) => {
+  // A client's end of input does not end the relay's side: its outbox does, once what it holds went out.
+  const server = createServer({ allowHalfOpen: true }, (client) => {
     const connection: IClientConnection = { socket: client, outbox: new ClientOutbox(client), leg: 'awaiting-hello' }
     clients.add(connection)
     client.setEncoding('utf8')
@@ -653,6 +674,7 @@ export const startNativeHostRelay = async ({
     })
 
     client.on('error', (error) => warn(`A client connection failed: ${error.message}`))
+    client.on('end', () => finishClient(connection))
 
     // A client whose connection closed can take no reply, so its pending requests are given up and nothing more is
     // written to it.

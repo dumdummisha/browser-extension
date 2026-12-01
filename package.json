@@ -1,6 +1,6 @@
 {
   "name": "misha-browser",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Browser extension and MCP server for browser and desktop control, with Misha's Slack transport",
   "license": "Apache-2.0",

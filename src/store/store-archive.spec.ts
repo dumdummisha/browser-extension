@@ -6,6 +6,7 @@ import { describe, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { temporaryDirectory } from '../module/testing.js'
+import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import {
   builtManifest,
   chromeVersionProblem,
@@ -22,6 +23,12 @@ const readJson = (path: string): Record<string, unknown> =>
 
 const PACKAGE_VERSION = readJson(fileURLToPath(new URL('package.json', REPOSITORY_ROOT))).version
 const SOURCE_MANIFEST = readJson(fileURLToPath(new URL('src/extension/manifest.json', REPOSITORY_ROOT)))
+
+// The extension's version and the protocol revision it carries, recorded together. Chromium keeps an extension's
+// service worker registration across a browser restart while the manifest's version is unchanged, so an extension
+// loaded from a folder that an update replaces keeps running the old worker until someone clicks Reload on the
+// extensions page. A new protocol revision therefore ships under a new version, and this record moves with both.
+const VERSION_RECORD = { protocolRevision: 3, extensionVersion: '0.2.0' }
 
 // The store archive of the build `pnpm test` made, in a folder of the test's own.
 const packedArchive = async (context: TestContext): Promise<string> => {
@@ -77,6 +84,36 @@ describe('[store] Store archive - content', () => {
     // Assert
     const versions = [readJson(join(EXTENSION_DIR, 'manifest.json')).version, archivedManifest(archive).version]
     assert.deepEqual(versions, [PACKAGE_VERSION, PACKAGE_VERSION])
+  })
+})
+
+describe('[store] Store archive - version', () => {
+  it("should change the extension's version with every protocol revision", () => {
+    // Act
+    const extensionVersion = readJson(join(EXTENSION_DIR, 'manifest.json')).version
+
+    // Assert
+    const restartReason =
+      "Chromium keeps an extension's service worker across a browser restart while the manifest's version is " +
+      'unchanged, so an extension loaded from a folder would keep running the old worker until someone clicks Reload'
+    const isRevisionUnshipped =
+      PROTOCOL_REVISION !== VERSION_RECORD.protocolRevision && extensionVersion === VERSION_RECORD.extensionVersion
+
+    if (isRevisionUnshipped) {
+      assert.fail(
+        `PROTOCOL_REVISION is ${PROTOCOL_REVISION}, but the extension's version is still ${extensionVersion}, the ` +
+          `version that carries revision ${VERSION_RECORD.protocolRevision}. Raise the version in package.json and ` +
+          `record the new pair in VERSION_RECORD: ${restartReason}.`
+      )
+    }
+
+    assert.deepEqual(
+      { protocolRevision: PROTOCOL_REVISION, extensionVersion },
+      VERSION_RECORD,
+      `The extension's version ${extensionVersion} with protocol revision ${PROTOCOL_REVISION} is not the pair ` +
+        'VERSION_RECORD names. Record the current pair, keeping a new revision on a version no build with another ' +
+        `revision carried: ${restartReason}.`
+    )
   })
 })
 

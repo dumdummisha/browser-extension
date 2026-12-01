@@ -4,8 +4,11 @@ Changes that matter to someone who runs or builds on Misha Browser. The format f
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-01
+
 ### Changed
 
+- **The extension's version changes with every update users must receive:** the version is now 0.2.0, and it changes whenever the built extension changes in a way users must receive, a new protocol revision included; a spec fails when `PROTOCOL_REVISION` changes without it. Chromium keeps an extension's service worker across a browser restart while the manifest's version is unchanged, so with an unchanged version an extension loaded from a folder that an update replaced would keep running the old service worker after a restart, until the Reload button on the browser's extensions page loads the new files.
 - **Downloads are limited and stream in parts:** a private Slack file is limited to `FILE_DOWNLOAD_MAX_BYTES` decoded bytes; a larger body stops at the first read past the limit with the limit and the bytes received. The file comes as a stream acknowledged part by part when it asks for more, so a stream left unread after a full part (at the stream's default high-water mark) pauses the download, while a file that fits in one short part can finish unread; a cancel, a disconnect or the deadline stops the service worker's fetch. One deadline covers the whole download, its delivery included. A stream that errors after some parts has delivered a prefix, not a file. The extension no longer keeps downloaded files: `slackDownloadChunk` is gone. Every sent request that times out now sends a cancel; a timeout while the connection's handshake is still pending has sent no request and cancels nothing.
 
 ### Fixed

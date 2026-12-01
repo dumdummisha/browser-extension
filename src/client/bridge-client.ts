@@ -220,7 +220,7 @@ export class BridgeClient {
   // incompatible, the call timed out, the caller abandoned it, or the extension answered an error; for a write, the
   // outcome is then unknown. The deadline is set before the connection is, and bounds the handshake, the request and
   // its reply alike: the request carries it, so the extension sends nothing of it to Slack once the client stopped
-  // waiting; an abandoned call is cancelled at the extension.
+  // waiting; an abandoned or timed-out call is cancelled at the extension.
   private async request(method: BridgeMethod, params: unknown, signal?: AbortSignal): Promise<unknown> {
     const deadline = Date.now() + this.options.requestTimeoutMs
 
@@ -255,16 +255,25 @@ export class BridgeClient {
 
       this.nextId += 1
 
+      // A call that was abandoned or timed out is cancelled at the extension, while the connection can carry it: a
+      // closed or incompatible one already failed the call.
+      const cancel = (): void => {
+        if (connection.state === 'ready') {
+          connection.send({ type: 'cancel', id })
+        }
+      }
+
       const abandon = (): void => {
         connection.calls.delete(id)
         clearTimeout(timer)
-        connection.send({ type: 'cancel', id })
+        cancel()
         reject(new BridgeError(`The caller abandoned ${method}`))
       }
 
       const timer = setTimeout(() => {
         connection.calls.delete(id)
         signal?.removeEventListener('abort', abandon)
+        cancel()
         reject(new BridgeError(`The extension did not answer ${method} within ${this.options.requestTimeoutMs}ms`))
       }, remainingMs)
 

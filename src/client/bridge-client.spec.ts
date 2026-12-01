@@ -318,6 +318,28 @@ describe('[client] Bridge client - abandoned calls', () => {
     assert.deepEqual(await kept, { ok: true })
   })
 
+  it('should cancel a call at the extension when its timeout passes, naming the configured timeout', async (context) => {
+    // Arrange - a relay whose extension said hello, and a client with a short timeout of its own
+    const socketPath = await tempSocketPath(context)
+    const extension = await openRelay(context, socketPath, null)
+    fromExtension(extension, EXTENSION_HELLO)
+    const timeoutMs = 200
+    const { client } = createClient(context, socketPath, timeoutMs)
+    const late = client.tab('closeTab', { tabId: 4 })
+    const rejected = assert.rejects(late, {
+      name: 'BridgeError',
+      message: 'The extension did not answer closeTab within 200ms',
+    })
+    await extension.next()
+
+    // Act
+    const cancel = await extension.next()
+
+    // Assert
+    assert.deepEqual(cancel, { type: 'cancel', id: 1 })
+    await rejected
+  })
+
   it('should send nothing for a call whose signal aborted before it went out', async (context) => {
     // Arrange
     const { client, extension } = await startClient(context)

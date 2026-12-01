@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { before, beforeEach, describe, it } from 'node:test'
+import { IDBFactory } from 'fake-indexeddb'
 import type { FieldState, PageCommand, PageFind, PageOutcome, PointerState } from '../protocol/tab.js'
-import { chromeEvent, emit, fakeWebRequest, HOST_HELLO } from './testing.js'
+import { chromeEvent, emit, fakeFolder, fakeWebRequest, HOST_HELLO } from './testing.js'
 
 // The service worker's tab commands (extension/tab-commands.ts), driven through its native port as the relay drives
-// them: the build's bundle of background.ts runs in a fake Chrome whose one tab answers each page command from a
+// them: the build's bundle of service-worker.ts runs in a fake Chrome whose one tab answers each page command from a
 // scripted page, so a test sees exactly what leaves the service worker for the raw page it read. The spec lives here,
 // beside the modules the tests load, since the build replaces the compiled extension folder with its bundles.
 
@@ -94,16 +95,24 @@ const answerInPage = (command: PageCommand): PageOutcome => {
 
 const portMessages = chromeEvent()
 const replies = new Map<number, (reply: unknown) => void>()
+const connected = Promise.withResolvers<undefined>()
+const folder = fakeFolder()
 
 const fakeChrome = {
   runtime: {
-    connectNative: () => ({
-      onMessage: portMessages,
-      onDisconnect: chromeEvent(),
-      postMessage: (reply: { readonly id: number }) => replies.get(reply.id)?.(reply),
-    }),
+    connectNative: () => {
+      connected.resolve(undefined)
+
+      return {
+        onMessage: portMessages,
+        onDisconnect: chromeEvent(),
+        postMessage: (reply: { readonly id: number }) => replies.get(reply.id)?.(reply),
+      }
+    },
     onMessage: chromeEvent(),
     getManifest: () => ({ name: 'Misha Browser', version: '1.2.3' }),
+    getURL: folder.getURL,
+    reload: folder.reload,
   },
   action: { setBadgeText: () => Promise.resolve(), setTitle: () => Promise.resolve() },
   tabs: {
@@ -181,8 +190,10 @@ const assertNoSecret = (answer: unknown): void => {
 }
 
 before(async () => {
+  Object.defineProperty(globalThis, 'indexedDB', { value: new IDBFactory(), configurable: true })
   Object.defineProperty(globalThis, 'chrome', { value: fakeChrome, configurable: true })
-  await import('../extension/background.js')
+  await import('../extension/service-worker.js')
+  await connected.promise
 
   emit(portMessages, HOST_HELLO)
 })

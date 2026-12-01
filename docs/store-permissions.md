@@ -70,7 +70,7 @@ Each section is written to be pasted into the store's justification field for th
 
 **Justification:** The Slack transport keeps its pending queue in IndexedDB, in the extension's own origin: each new Slack message waits there until the Misha app confirms it saved it, so a message the database stored survives a service worker or browser restart. Without this permission Chrome may evict the extension's IndexedDB under storage pressure, taking the queued messages and the count of lost ones with it.
 
-**When data flows:** On a Slack tab. A new message is stored as soon as a Slack tab's capture hands it over, and removed when the Misha app acknowledges it, which the app does only after saving it on its side. While writes to the database fail, a new message is held in the service worker's memory instead and forwarded from there without being stored.
+**When data flows:** On a Slack tab, automatic. A new message is stored as soon as a Slack tab's capture hands it over, and removed when the Misha app acknowledges it, which the app does only after saving it on its side. While writes to the database fail, a new message is held in the service worker's memory instead and forwarded from there without being stored. When the service worker starts and finds another version in the extension's folder than the one it runs, it reads its reload record, and updates it right before it attempts an automatic reload of the extension.
 
 **Limits:**
 
@@ -80,7 +80,7 @@ Each section is written to be pasted into the store's justification field for th
 - A service worker or browser restart while writes fail loses every held event the Misha app has not acknowledged, and the in-memory count of lost ones, with no record of either.
 - A stored event has no age limit. It stays, and is forwarded again, until the Misha app acknowledges it.
 - A stored event holds the account it came to and the message cut down to the fields listed under Slack transport limits.
-- Nothing else the extension owns is written to disk: the network log (see `webRequest`), page outlines, a running download's parts and an upload's chunks (see `scripting`) stay in the service worker's memory.
+- Apart from the reload record, an IndexedDB database of its own that holds the last folder version for which an automatic reload was attempted, so the same attempt is not repeated across starts, nothing else the extension owns is written to disk: the network log (see `webRequest`), page outlines, a running download's parts and an upload's chunks (see `scripting`) stay in the service worker's memory.
 
 ### `tabs`
 

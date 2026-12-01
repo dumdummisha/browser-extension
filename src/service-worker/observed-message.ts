@@ -3,8 +3,8 @@ import { type CaptureHealth, SlackAccountSchema, SlackMessageFrameSchema } from 
 import { isApiOrigin, isBorrowedQuery } from './borrowed-query.js'
 
 // The messages between a Slack tab's observer, its relay and the service worker (extension/observer.ts, relay.ts and
-// background.ts). What the page reports is data: it becomes events and status, never a command. The client query it
-// reports only shapes the envelope of a call the Misha app asked for (background.ts callSlack), and never starts one.
+// service-worker.ts). What the page reports is data: it becomes events and status, never a command. The client query it
+// reports only shapes the envelope of a call the Misha app asked for (service-worker.ts callSlack), and never starts one.
 
 // A new message the observer saw, already cut down in the page (message-projection.ts), with the account the tab showed
 // when it came: the workspace in its address, and that workspace's signed-in user in Slack's saved client state.

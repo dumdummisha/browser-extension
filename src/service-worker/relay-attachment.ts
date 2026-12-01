@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-// How the service worker gives an open tab a relay once the extension reloaded (background.ts attachRelays, which names
+// How the service worker gives an open tab a relay once the extension reloaded (service-worker.ts attachRelays, which names
 // the origin a tab's page must be on and the relay script it gets: Slack's). It lives with the extension's modules the
 // tests load, since the build replaces the compiled extension folder with its bundles.
 //

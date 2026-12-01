@@ -6,22 +6,27 @@ import { describe, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { temporaryDirectory } from '../module/testing.js'
-import {
-  builtManifest,
-  chromeVersionProblem,
-  MANIFEST_DESCRIPTION_MAX_LENGTH,
-  packStoreArchive,
-} from './store-archive.js'
+import { PROTOCOL_REVISION } from '../protocol/messages.js'
+import { builtManifest, MANIFEST_DESCRIPTION_MAX_LENGTH, packStoreArchive } from './store-archive.js'
 
 const REPOSITORY_ROOT = new URL('../../', import.meta.url)
 const EXTENSION_DIR = fileURLToPath(new URL('dist/extension', REPOSITORY_ROOT))
 const JsonObjectSchema = z.record(z.string(), z.unknown())
+const BuiltVersionSchema = z.object({ version: z.string(), background: z.object({ service_worker: z.string() }) })
 
 const readJson = (path: string): Record<string, unknown> =>
   JsonObjectSchema.parse(JSON.parse(readFileSync(path, 'utf8')))
 
 const PACKAGE_VERSION = readJson(fileURLToPath(new URL('package.json', REPOSITORY_ROOT))).version
 const SOURCE_MANIFEST = readJson(fileURLToPath(new URL('src/extension/manifest.json', REPOSITORY_ROOT)))
+
+// The extension's version with the protocol revision and the service worker file it carries, recorded together. A
+// browser restart can keep running the worker Chromium stored at registration, even under a changed version (observed
+// in Chrome for Testing 158, headless); the worker reloads the extension at its start when its folder holds another
+// version than the one built into it (folder-version.ts). So a new protocol revision ships under a new version, or
+// the old worker keeps speaking the old one. A renamed worker file ships under a new version too: under an unchanged
+// version the stored registration keeps naming the old file, and the extension is left with no background.
+const VERSION_RECORD = { protocolRevision: 3, serviceWorker: 'service-worker.js', extensionVersion: '0.2.0' }
 
 // The store archive of the build `pnpm test` made, in a folder of the test's own.
 const packedArchive = async (context: TestContext): Promise<string> => {
@@ -47,7 +52,6 @@ describe('[store] Store archive - content', () => {
     const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], { encoding: 'utf8' }).trim().split('\n')
 
     assert.deepEqual(entries.toSorted(), [
-      'background.js',
       'icons/misha-128.png',
       'icons/misha-16.png',
       'icons/misha-32.png',
@@ -55,6 +59,7 @@ describe('[store] Store archive - content', () => {
       'manifest.json',
       'observer.js',
       'relay.js',
+      'service-worker.js',
     ])
   })
 
@@ -77,6 +82,45 @@ describe('[store] Store archive - content', () => {
     // Assert
     const versions = [readJson(join(EXTENSION_DIR, 'manifest.json')).version, archivedManifest(archive).version]
     assert.deepEqual(versions, [PACKAGE_VERSION, PACKAGE_VERSION])
+  })
+})
+
+describe('[store] Store archive - version', () => {
+  it("should change the extension's version with every protocol revision and service worker file", () => {
+    // Act
+    const { version, background } = BuiltVersionSchema.parse(readJson(join(EXTENSION_DIR, 'manifest.json')))
+    const built = { protocolRevision: PROTOCOL_REVISION, serviceWorker: background.service_worker, version }
+
+    // Assert
+    const unshipped = [
+      built.protocolRevision === VERSION_RECORD.protocolRevision
+        ? null
+        : `PROTOCOL_REVISION is ${built.protocolRevision}, not ${VERSION_RECORD.protocolRevision}: the service worker ` +
+          'reloads the extension at its start only when its folder holds another version than the one built into ' +
+          'it, and a browser restart can keep running the stored worker, so the old worker would keep speaking ' +
+          `revision ${VERSION_RECORD.protocolRevision}.`,
+      built.serviceWorker === VERSION_RECORD.serviceWorker
+        ? null
+        : `The service worker file is ${built.serviceWorker}, not ${VERSION_RECORD.serviceWorker}: under an ` +
+          'unchanged version Chromium keeps the stored registration of the old file after a restart, and the ' +
+          'extension is left with no background.',
+    ].filter((problem) => problem !== null)
+
+    if (unshipped.length > 0 && built.version === VERSION_RECORD.extensionVersion) {
+      assert.fail(
+        `The extension's version is still ${built.version}. ${unshipped.join(' ')} Raise the version in ` +
+          'package.json and record the new values in VERSION_RECORD (observed in Chrome for Testing 158, headless).'
+      )
+    }
+
+    assert.deepEqual(
+      { protocolRevision: built.protocolRevision, serviceWorker: built.serviceWorker, extensionVersion: built.version },
+      VERSION_RECORD,
+      `The built extension (version ${built.version}, protocol revision ${built.protocolRevision}, service worker ` +
+        `${built.serviceWorker}) is not what VERSION_RECORD names. Record the current values, keeping a new revision ` +
+        'or worker file on a version no earlier build carried: a restart can keep running the stored worker, which ' +
+        'reloads the extension only when its folder holds another version.'
+    )
   })
 })
 
@@ -104,25 +148,5 @@ describe('[store] Store archive - manifest', () => {
     assert.throws(() => builtManifest({ ...SOURCE_MANIFEST, version: '1.2.3' }, { version: '1.2.3' }), {
       name: 'ZodError',
     })
-  })
-
-  it("should take only versions Chrome's manifest accepts", () => {
-    // Act
-    const problems = ['1', '0.1.0', '1.2.3.65535', '1.2.3.4.5', '01.2', '1.65536', '0.0.0', '1.0.0-beta', '1..2'].map(
-      chromeVersionProblem
-    )
-
-    // Assert
-    assert.deepEqual(problems, [
-      null,
-      null,
-      null,
-      '1.2.3.4.5 has more than 4 parts',
-      '01.2 is not dot-separated integers from 0 to 65535 without leading zeros',
-      '1.65536 is not dot-separated integers from 0 to 65535 without leading zeros',
-      '0.0.0 is all zeros',
-      '1.0.0-beta is not dot-separated integers from 0 to 65535 without leading zeros',
-      '1..2 is not dot-separated integers from 0 to 65535 without leading zeros',
-    ])
   })
 })

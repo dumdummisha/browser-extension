@@ -32,7 +32,7 @@ export type SlackPageCommand =
     }
 
 // Why a command did not complete, as a fixed code. The page words no error itself, so no text the page or a response
-// holds becomes one: the service worker words each code (background.ts).
+// holds becomes one: the service worker words each code (service-worker.ts).
 // - client-state-unreadable: Slack's saved client state is not JSON
 // - no-api-session, no-api-address: the saved state keeps no token, or no https address on a workspace's Slack host
 // - no-client-query: the page's observer has seen no Web API call of its client to the workspace's API since the page

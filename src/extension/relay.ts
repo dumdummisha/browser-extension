@@ -13,7 +13,7 @@ import {
 import { CAPTURE_QUERY, CLIENT_QUERY, RELAY_RUNNING_KEY, SLACK_ORIGIN } from './config.js'
 
 // The observer's half in the extension's isolated world. The manifest runs it at document_start, and the service worker
-// injects it into an open Slack tab whose relay it cannot reach, once the extension reloaded (background.ts). It takes a
+// injects it into an open Slack tab whose relay it cannot reach, once the extension reloaded (service-worker.ts). It takes a
 // channel from the observer through the document during its own handshake (capture-handshake.ts), and nothing reaches
 // it any other way. It checks every message on that channel: a new message goes on to the service worker, and once the
 // service worker took it, the relay tells the observer so, which then stops holding it. The socket state is kept, as a
@@ -87,7 +87,7 @@ const unreadableError = (data: unknown, error: z.ZodError): string => {
 // Takes a message that read: a frame goes on to the service worker, and the rest is kept.
 const keep = (observed: ObserverMessage, port: MessagePort): void => {
   switch (observed.kind) {
-    // The service worker answers a frame once its admission ran (background.ts). A frame it did not answer, because
+    // The service worker answers a frame once its admission ran (service-worker.ts). A frame it did not answer, because
     // the extension went away meanwhile, stays held by the observer for the relay that replaces this one.
     case 'frame': {
       const { seq, ...frame } = observed

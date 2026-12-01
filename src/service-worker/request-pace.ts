@@ -53,8 +53,9 @@ interface IPacedKey {
 // hand-off may have gone out, so it leaves one, and is never sent again. Whether the caller still waits is checked before the turn, at the end of the gap and so right
 // before the request hands its command to the page, which is the send boundary, after every asynchronous step of the
 // turn (finding the page, an upload's ticket). A request whose caller gave up by then is dropped; one whose deadline
-// would pass before its gap ends is dropped at once. A cancel after the hand-off is too late; the page checks only the
-// deadline once more, right before its fetch.
+// would pass before its gap ends is dropped at once. A cancel after the hand-off is too late for a page's request; the
+// page checks only the deadline once more, right before its fetch. The service worker's own download stops on a cancel
+// or its deadline at any point.
 export class RequestPace {
   private readonly keys = new Map<string, IPacedKey>()
 

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { BridgeEventSchema } from './events.js'
+import { FilePartDataSchema, FilePartIndexSchema } from './slack.js'
 import { BridgeStatusSchema } from './status.js'
 
 // The wire between the extension, the native host's relay and the relay's socket clients (the app, and any process
@@ -20,8 +21,9 @@ export const NATIVE_HOST_NAME = 'misha.browser_bridge'
 // The wire's one protocol revision. Two ends talk only when their revisions are exactly equal, whatever their package
 // versions say; there is no negotiation and no adapter between revisions. Raise it with every change to a message
 // that the other end must understand. 1 is the first versioned contract: an end that sends no revision is not taken
-// for revision 1.
-export const PROTOCOL_REVISION = 1
+// for revision 1. Revision 3 streams a download's reply in acknowledged parts (reply-part, part-ack) and removes
+// slackDownloadChunk.
+export const PROTOCOL_REVISION = 3
 
 // Who says hello: the extension and the host on the native leg; the host and a client, or a host that takes the socket
 // over (takeover), on the socket leg.
@@ -105,7 +107,8 @@ const RequestIdSchema = z.number().int()
 
 // method stays a string on the wire, so an extension older than its client can name what it does not know. deadline:
 // when the client stops waiting for the reply, in milliseconds since the epoch on this Mac's clock; once it has passed,
-// the extension hands nothing of the request to a Slack page, and the page fetches nothing.
+// the extension hands nothing of the request to a Slack page, and the page fetches nothing. For a download the deadline
+// covers the whole transfer, its parts' delivery included.
 const RequestSchema = z.strictObject({
   type: z.literal('request'),
   id: RequestIdSchema,
@@ -114,12 +117,24 @@ const RequestSchema = z.strictObject({
   deadline: z.number().int().positive(),
 })
 
-// A request whose caller gave up before its deadline: from a client, which abandoned it, and from the relay, for each
-// request of a client whose connection closed. The extension then hands nothing more of it to a Slack page; a command
-// already handed to the page still goes out, as a fetch already started would.
+// A request whose caller gave up: from a client, which abandoned it or whose deadline passed, and from the relay, for
+// each request of a client whose connection closed. The extension then hands nothing more of it to a Slack page; a
+// command already handed to the page still goes out, and its outcome stays unknown. A download stops its fetch at once.
 const CancelSchema = z.strictObject({ type: z.literal('cancel'), id: RequestIdSchema })
 const ReplyResultSchema = z.strictObject({ type: z.literal('reply'), id: RequestIdSchema, result: z.unknown() })
 const ReplyErrorSchema = z.strictObject({ type: z.literal('reply'), id: RequestIdSchema, error: z.string() })
+// One part of a download's reply, numbered from 0: every part but the last carries FILE_CHUNK_BYTES, the last 1 to
+// that many, and an empty file has none. The extension sends a part only once the client acknowledged the one before,
+// and the request itself grants part 0. A terminal success follows the last part's acknowledgement; an error or a
+// too-large refusal can end the request without it.
+const ReplyPartSchema = z.strictObject({
+  type: z.literal('reply-part'),
+  id: RequestIdSchema,
+  index: FilePartIndexSchema,
+  data: FilePartDataSchema,
+})
+// The client's stream asked for more after part index, which grants the next part. Apart from an event's ack.
+const PartAckSchema = z.strictObject({ type: z.literal('part-ack'), id: RequestIdSchema, index: FilePartIndexSchema })
 const AckSchema = z.strictObject({ type: z.literal('ack'), id: z.string() })
 const ListenSchema = z.strictObject({ type: z.literal('listen') })
 const ListenerSchema = z.strictObject({ type: z.literal('listener') })
@@ -131,17 +146,24 @@ const ListenerSchema = z.strictObject({ type: z.literal('listener') })
 export const TakeoverSchema = z.strictObject({ type: z.literal('takeover') })
 
 // A client to the relay, one per line, once both hellos agreed and the extension leg is ready.
-export const ClientMessageSchema = z.union([RequestSchema, CancelSchema, ListenSchema, AckSchema])
+export const ClientMessageSchema = z.union([RequestSchema, CancelSchema, ListenSchema, AckSchema, PartAckSchema])
 // The relay to a client, one per line, at any time after its hello: the state of its extension leg, or its diagnostic.
 export const RelayControlSchema = z.union([ExtensionLegSchema, BridgeIncompatibleSchema])
 // The relay to a ready client, one per line: replies to its requests and, to the listener, events and status snapshots.
-export const RelayMessageSchema = z.union([ReplyResultSchema, ReplyErrorSchema, BridgeEventSchema, BridgeStatusSchema])
+export const RelayMessageSchema = z.union([
+  ReplyResultSchema,
+  ReplyErrorSchema,
+  ReplyPartSchema,
+  BridgeEventSchema,
+  BridgeStatusSchema,
+])
 // The relay to the extension, one per native messaging frame, once both hellos agreed.
-export const HostFrameSchema = z.union([RequestSchema, CancelSchema, AckSchema, ListenerSchema])
+export const HostFrameSchema = z.union([RequestSchema, CancelSchema, AckSchema, PartAckSchema, ListenerSchema])
 // The extension to the relay, one per native messaging frame, once both hellos agreed.
 export const ExtensionFrameSchema = z.union([
   ReplyResultSchema,
   ReplyErrorSchema,
+  ReplyPartSchema,
   BridgeEventSchema,
   BridgeStatusSchema,
 ])

@@ -6,6 +6,8 @@ import {
   type CaptureHealth,
   chunkCount,
   chunkRange,
+  type DownloadResult,
+  FILE_DOWNLOAD_MAX_BYTES,
   NO_SLACK_TAB_ERROR,
   type PreparedUpload,
   SLACK_BRIDGE_METHODS,
@@ -22,7 +24,7 @@ import {
 } from '../protocol/slack.js'
 import type { BridgeStatus } from '../protocol/status.js'
 import { borrowedQueryString, freshRequestId } from '../service-worker/borrowed-query.js'
-import { answerRequest, type IAbandonment } from '../service-worker/bridge-requests.js'
+import { answerRequest, type IAbandonment, type IPartChannel, PartCredit } from '../service-worker/bridge-requests.js'
 import { Forwarder } from '../service-worker/forwarder.js'
 import { HostHandshake } from '../service-worker/host-handshake.js'
 import {
@@ -77,7 +79,8 @@ z.config({ jitless: true })
 type Handlers = {
   [TMethod in SlackBridgeMethod]: (
     params: unknown,
-    abandonment: IAbandonment
+    abandonment: IAbandonment,
+    parts: IPartChannel
   ) => SlackBridgeResult<TMethod> | Promise<SlackBridgeResult<TMethod>>
 }
 
@@ -96,6 +99,12 @@ interface INativeLink {
 // listener is attached on a ready link.
 let listenerLink: INativeLink | null = null
 
+// A request of a link while it runs: the controller a cancel from the relay aborts, and the credit its part acks grant.
+interface IRunningRequest {
+  readonly controller: AbortController
+  readonly credit: PartCredit
+}
+
 const isReady = (link: INativeLink): boolean => link.handshake.state === 'ready'
 
 // Sends a normal frame on the link, and nothing once its handshake is no longer ready.
@@ -105,9 +114,8 @@ const postOn = (link: INativeLink, frame: ExtensionFrame): void => {
   }
 }
 
-// Files on their way through the extension, by the id of their transfer: a download until its last chunk is pulled,
-// and an upload's pushed chunks until it is prepared. A service worker restart drops them, and the app starts over.
-const downloads = new Map<string, Uint8Array>()
+// An upload's pushed chunks, by the id of its transfer, until it is prepared. A service worker restart drops them, and
+// the app starts over.
 const uploads = new Map<string, Map<number, string>>()
 
 // Every request the transport sends Slack, at a person's pace.
@@ -550,34 +558,56 @@ const uploadToSlack = (
     return preparedUploadOf(uploaded, ticket.fileId)
   })
 
-// What each failure code of a download says (slack-download.ts SlackDownloadFailure). Worded here, so no error quotes a
-// response.
-const DOWNLOAD_FAILURE_TEXT: Readonly<Record<SlackDownloadFailure, string>> = {
-  'deadline-passed': PAGE_FAILURE_TEXT['deadline-passed'],
-  'file-unreachable':
+// What each failure code of a download says, with the bytes that had arrived (slack-download.ts SlackDownloadFailure).
+// Worded here, so no error quotes a response.
+const DOWNLOAD_FAILURE_TEXT: Readonly<Record<SlackDownloadFailure, (receivedBytes: number) => string>> = {
+  'deadline-passed': () => PAGE_FAILURE_TEXT['deadline-passed'],
+  'caller-gone': () => "The caller gave up before the file's request went out, so nothing was sent",
+  'file-unreachable': () =>
     'Slack could not be reached for the file: no response came, as a network failure or a request the browser blocked causes (a connection error, for example)',
-  'file-refused': 'Slack refused the file',
-  'file-bytes-lost': "The file's bytes did not arrive",
+  'file-refused': () => 'Slack refused the file',
+  'file-bytes-lost': (receivedBytes) =>
+    `The file's bytes stopped arriving after ${receivedBytes} bytes, so no complete file was returned`,
+  'part-undelivered': (receivedBytes) =>
+    `A part of the file could not be passed to the native host after ${receivedBytes} bytes had arrived, so the download was stopped`,
+  'transfer-deadline-passed': (receivedBytes) =>
+    `The caller's deadline passed after ${receivedBytes} bytes of the file had arrived, so the download was stopped and no complete file was returned`,
+  'transfer-abandoned': (receivedBytes) =>
+    `The caller gave up after ${receivedBytes} bytes of the file had arrived, so the download was stopped`,
 }
 
-// The file's bytes, unless the download failed, which becomes an error worded from its code and status, or from the
-// scheme and host a response from elsewhere came from, or that the browser gave no address that reads.
-const downloadedBytes = (result: SlackDownloadResult): Uint8Array => {
+// The download's answer: the file's length, or the refusal of a file that passed the limit. Any other end becomes an
+// error worded from its code, bytes and status, or from the scheme and host a response from elsewhere came from, or
+// that the browser gave no address that reads.
+const downloadResultOf = (result: SlackDownloadResult): DownloadResult => {
+  if (result.kind === 'file') {
+    return { ok: true, byteLength: result.byteLength }
+  }
+
+  if (result.kind === 'too-large') {
+    return {
+      ok: false,
+      failure: 'file-too-large',
+      limitBytes: FILE_DOWNLOAD_MAX_BYTES,
+      receivedBytes: result.receivedBytes,
+    }
+  }
+
   if (result.kind === 'failed') {
     const refusal = result.status === null ? '' : ` (HTTP ${result.status})`
-    throw new Error(`${DOWNLOAD_FAILURE_TEXT[result.failure]}${refusal}`)
+    throw new Error(`${DOWNLOAD_FAILURE_TEXT[result.failure](result.receivedBytes)}${refusal}`)
   }
 
-  if (result.kind === 'file-redirected') {
-    throw new Error(
-      result.endedAt === null
-        ? 'The response for the file came from an address that does not read as a URL with a host, so its bytes were not taken'
-        : `Slack redirected the file to ${result.endedAt}, away from https://files.slack.com, so its bytes were not taken`
-    )
-  }
-
-  return result.bytes
+  throw new Error(
+    result.endedAt === null
+      ? 'The response for the file came from an address that does not read as a URL with a host, so its bytes were not taken'
+      : `Slack redirected the file to ${result.endedAt}, away from https://files.slack.com, so its bytes were not taken`
+  )
 }
+
+// A download whose request never went out, which leaves its workspace no gap.
+const isUnsent = (result: SlackDownloadResult): boolean =>
+  result.kind === 'failed' && (result.failure === 'deadline-passed' || result.failure === 'caller-gone')
 
 const noSlackTab = (account: SlackAccount): Error =>
   new Error(`${NO_SLACK_TAB_ERROR}: no open Slack tab is signed in as ${slackAccountId(account)}`)
@@ -623,8 +653,16 @@ const assertEligible = async (account: SlackAccount): Promise<void> => {
 // A private file, fetched by the service worker in a turn of the workspace's pace, and only for an account eligible
 // for it (assertEligible): when the turn starts, so a download no tab would make waits no gap, and again right before
 // the fetch, after the gap, where the page that ran a download used to check its account and session. A download for
-// an account no longer eligible, or whose deadline passed, sends nothing.
-const downloadFromSlack = (account: SlackAccount, url: string, abandonment: IAbandonment): Promise<Uint8Array> =>
+// an account no longer eligible, or whose caller gave up or whose deadline passed before the fetch, sends nothing. The
+// turn lasts until the download helper settles, the last part's acknowledgement and the read that finds
+// the body's end included. The fetch, the body's read and the wait for credit stop at the deadline; the
+// eligibility checks before them are not interrupted by it.
+const downloadFromSlack = (
+  account: SlackAccount,
+  url: string,
+  abandonment: IAbandonment,
+  parts: IPartChannel
+): Promise<DownloadResult> =>
   pace.turn(account.teamId, abandonment, async (send) => {
     await assertEligible(account)
 
@@ -636,15 +674,15 @@ const downloadFromSlack = (account: SlackAccount, url: string, abandonment: IAba
         throw error
       }
 
-      const fetched = await fetchSlackFile(url, abandonment.deadline)
-      if (fetched.kind === 'failed' && fetched.failure === 'deadline-passed') {
+      const fetched = await fetchSlackFile(url, abandonment, parts)
+      if (isUnsent(fetched)) {
         unsent()
       }
 
       return fetched
     })
 
-    return downloadedBytes(result)
+    return downloadResultOf(result)
   })
 
 const slackHandlers: Handlers = {
@@ -653,30 +691,10 @@ const slackHandlers: Handlers = {
 
     return callSlack(account, method, params, abandonment)
   },
-  slackDownload: async (raw, abandonment) => {
+  slackDownload: (raw, abandonment, parts) => {
     const { account, url } = SLACK_BRIDGE_METHODS.slackDownload.params.parse(raw)
-    const bytes = await downloadFromSlack(account, url, abandonment)
-    const downloadId = crypto.randomUUID()
 
-    if (bytes.byteLength > 0) {
-      downloads.set(downloadId, bytes)
-    }
-
-    return { downloadId, byteLength: bytes.byteLength }
-  },
-  slackDownloadChunk: (raw) => {
-    const { downloadId, index } = SLACK_BRIDGE_METHODS.slackDownloadChunk.params.parse(raw)
-    const bytes = downloads.get(downloadId)
-    if (bytes === undefined) {
-      throw new Error(`No download ${downloadId} is held: its last chunk was pulled, or it never started`)
-    }
-
-    const { start, end } = chunkRange(index, bytes.byteLength)
-    if (end === bytes.byteLength) {
-      downloads.delete(downloadId)
-    }
-
-    return { data: bytes.subarray(start, end).toBase64() }
+    return downloadFromSlack(account, url, abandonment, parts)
   },
   slackUploadChunk: (raw) => {
     const { uploadId, index, data } = SLACK_BRIDGE_METHODS.slackUploadChunk.params.parse(raw)
@@ -815,15 +833,22 @@ const admitFrame = async (
   }
 }
 
-// A reply goes back only on the link its request came on, while its leg is ready. A newer port belongs to a new relay, which numbers its requests from 1 again, so a reply sent there could reach a caller that never
-// asked. Each request of the port runs with a controller in running, which a cancel from the relay aborts.
-const onHostFrame = (link: INativeLink, running: Map<number, AbortController>, frame: HostFrame): void => {
+// A reply and its parts go back only on the link its request came on, while its leg is ready. A newer port belongs to a
+// new relay, which numbers its requests from 1 again, so a reply sent there could reach a caller that never asked. Each
+// request of the port runs in running, whose controller a cancel from the relay aborts and whose credit an ack of the
+// request's part grants on this link only.
+const onHostFrame = (link: INativeLink, running: Map<number, IRunningRequest>, frame: HostFrame): void => {
   switch (frame.type) {
     case 'request': {
-      const controller = new AbortController()
-      running.set(frame.id, controller)
+      const request: IRunningRequest = { controller: new AbortController(), credit: new PartCredit() }
+      running.set(frame.id, request)
 
-      void answerRequest(handlers, frame, controller.signal).then((reply) => {
+      const parts: IPartChannel = {
+        send: (index, bytes) => postOn(link, { type: 'reply-part', id: frame.id, index, data: bytes.toBase64() }),
+        credit: (index, signal) => request.credit.wait(index, signal),
+      }
+
+      void answerRequest(handlers, frame, request.controller.signal, parts).then((reply) => {
         running.delete(frame.id)
         postOn(link, reply)
       })
@@ -831,7 +856,10 @@ const onHostFrame = (link: INativeLink, running: Map<number, AbortController>, f
       return
     }
     case 'cancel':
-      running.get(frame.id)?.abort()
+      running.get(frame.id)?.controller.abort()
+      return
+    case 'part-ack':
+      running.get(frame.id)?.credit.grant(frame.index)
       return
     case 'ack':
       // Redelivery stops once the event is no longer pending: a held one at once, a stored one once its deletion
@@ -849,8 +877,8 @@ const onHostFrame = (link: INativeLink, running: Map<number, AbortController>, f
 }
 
 // The requests of a link whose callers can no longer take a reply are aborted, and a listener attached on it is gone.
-const stopPortTraffic = (link: INativeLink, running: Map<number, AbortController>): void => {
-  for (const controller of running.values()) {
+const stopPortTraffic = (link: INativeLink, running: Map<number, IRunningRequest>): void => {
+  for (const { controller } of running.values()) {
     controller.abort()
   }
 
@@ -879,7 +907,7 @@ const connect = (): void => {
   }
 
   const opened = chrome.runtime.connectNative(NATIVE_HOST_NAME)
-  const running = new Map<number, AbortController>()
+  const running = new Map<number, IRunningRequest>()
 
   const link: INativeLink = {
     port: opened,

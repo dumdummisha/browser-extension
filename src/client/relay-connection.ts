@@ -1,4 +1,5 @@
 import { createConnection, type Socket } from 'node:net'
+import { armDeadline } from '../protocol/deadline-timer.js'
 import { createLineReader, encodeLine } from '../protocol/framing.js'
 import {
   type ConnectionState,
@@ -36,13 +37,15 @@ export class BridgeIncompatibleError extends BridgeError {
   }
 }
 
-interface IPendingCall {
+export interface IPendingCall {
   readonly method: string
   readonly resolve: (result: unknown) => void
   readonly reject: (error: Error) => void
   // Stops the call's timer and stops listening to its caller's signal, once the call is answered or its connection
   // closed.
   readonly release: () => void
+  // Takes each part of the reply; only a download has it (download-stream.ts).
+  readonly part?: (part: Extract<RelayMessage, { type: 'reply-part' }>) => void
 }
 
 interface IRelayConnectionEvents {
@@ -170,7 +173,7 @@ export class RelayConnection {
 
     return new Promise((resolve, reject) => {
       const settle = (): void => {
-        clearTimeout(timer)
+        clearDeadline()
         signal?.removeEventListener('abort', abandon)
         this.waiters.delete(waiter)
       }
@@ -191,12 +194,12 @@ export class RelayConnection {
         this.closeIfUnwaited()
       }
 
-      const timer = setTimeout(() => {
+      const clearDeadline = armDeadline(deadline, () => {
         const diagnostic = this.missingHello()
         waiter.fail(new BridgeIncompatibleError(diagnostic))
         this.events.onIncompatible(diagnostic)
         this.closeIfUnwaited()
-      }, deadline - Date.now())
+      })
 
       this.waiters.add(waiter)
       signal?.addEventListener('abort', abandon, { once: true })

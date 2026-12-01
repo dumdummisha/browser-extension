@@ -12,7 +12,7 @@ import { temporaryDirectory } from '../module/testing.js'
 import type { BridgeEvent } from '../protocol/events.js'
 import { createLineReader, encodeFrame, encodeLine, HOST_MESSAGE_MAX_BYTES } from '../protocol/framing.js'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
-import { slackEventKey } from '../protocol/slack.js'
+import { FILE_CHUNK_BYTES, slackEventKey } from '../protocol/slack.js'
 import { startNativeHostRelay } from './relay.js'
 import {
   createQueue,
@@ -538,6 +538,412 @@ describe('[host] Relay - callers that gave up', () => {
   })
 })
 
+// A download part of FILE_CHUNK_BYTES bytes, each byte fill: one such line is longer than a socket holds, so the
+// relay's write of it leaves the socket of a client that does not read full.
+const partOf = (id: number, index: number, fill: number): Readonly<Record<string, unknown>> => ({
+  type: 'reply-part',
+  id,
+  index,
+  data: Buffer.alloc(FILE_CHUNK_BYTES, fill).toString('base64'),
+})
+
+// Sends the client's request and answers the id the relay gave it on its way to the extension.
+const requestFrom = async (relay: IRelay, client: IClient, id: number): Promise<number> => {
+  send(client, { type: 'request', id, method: 'slackDownload', params: {}, deadline: DEADLINE })
+  const request = await relay.extension.next()
+  assert.ok(typeof request === 'object' && request !== null && 'id' in request && typeof request.id === 'number')
+
+  return request.id
+}
+
+// A client that stops reading its socket, so the relay's writes to it fill it.
+const stopReading = ({ socket }: IClient): void => {
+  socket.pause()
+}
+
+describe('[host] Relay - download parts', () => {
+  it("should pass each part on under the client's id, keep the request through its parts and forget it with the reply", async (context) => {
+    // Arrange
+    const relay = await startRelay(context)
+    const client = await connectClient(relay)
+    const relayId = await requestFrom(relay, client, 4)
+
+    // Act - each part goes once the one before arrived, as the client's ack lets the extension send it
+    fromExtension(relay, partOf(relayId, 0, 1))
+    const first = await client.inbox.next()
+    fromExtension(relay, partOf(relayId, 1, 2))
+    const second = await client.inbox.next()
+    fromExtension(relay, { type: 'reply', id: relayId, result: { ok: true, byteLength: 2 * FILE_CHUNK_BYTES } })
+    const reply = await client.inbox.next()
+    fromExtension(relay, partOf(relayId, 2, 3))
+
+    // Assert
+    assert.deepEqual(
+      [first, second, reply],
+      [
+        partOf(4, 0, 1),
+        partOf(4, 1, 2),
+        { type: 'reply', id: 4, result: { ok: true, byteLength: 2 * FILE_CHUNK_BYTES } },
+      ]
+    )
+
+    await roundTrip(relay, client)
+  })
+
+  it("should pass an ack on under the extension's id of the client's own request, never another client's", async (context) => {
+    // Arrange - two clients that both number their download 1
+    const relay = await startRelay(context)
+    const [first, second] = [await connectClient(relay), await connectClient(relay)]
+    const firstId = await requestFrom(relay, first, 1)
+    const secondId = await requestFrom(relay, second, 1)
+
+    // Act
+    send(second, { type: 'part-ack', id: 1, index: 0 })
+    const secondAck = await relay.extension.next()
+    send(first, { type: 'part-ack', id: 1, index: 0 })
+    const firstAck = await relay.extension.next()
+
+    // Assert
+    assert.deepEqual(
+      [firstAck, secondAck],
+      [
+        { type: 'part-ack', id: firstId, index: 0 },
+        { type: 'part-ack', id: secondId, index: 0 },
+      ]
+    )
+  })
+
+  it('should drop a part or an ack of a request it does not hold or that was answered', async (context) => {
+    // Arrange
+    const relay = await startRelay(context)
+    const client = await connectClient(relay)
+    const relayId = await requestFrom(relay, client, 1)
+    fromExtension(relay, { type: 'reply', id: relayId, error: 'Slack refused the file (HTTP 404)' })
+    assert.deepEqual(await client.inbox.next(), { type: 'reply', id: 1, error: 'Slack refused the file (HTTP 404)' })
+
+    // Act
+    fromExtension(relay, partOf(relayId, 0, 1))
+    fromExtension(relay, partOf(relayId + 7, 0, 1))
+    send(client, { type: 'part-ack', id: 1, index: 0 })
+    send(client, { type: 'part-ack', id: 9, index: 0 })
+
+    // Assert - the round trip's request is the next frame the extension gets, and its reply the next line the client gets
+    await roundTrip(relay, client)
+  })
+})
+
+describe('[host] Relay - a client that reads slowly', () => {
+  it("should queue a full socket's lines and flush them in order, writing again after each time it fills", async (context) => {
+    // Arrange
+    const relay = await startRelay(context)
+    const [slow, other] = [await connectClient(relay), await connectClient(relay)]
+    const ids = [
+      await requestFrom(relay, slow, 1),
+      await requestFrom(relay, slow, 2),
+      await requestFrom(relay, slow, 3),
+    ]
+    stopReading(slow)
+
+    // Act - the first part fills the socket, the second waits and fills it again once flushed, the reply waits behind
+    fromExtension(relay, partOf(ids[0] ?? 0, 0, 1))
+    fromExtension(relay, partOf(ids[1] ?? 0, 0, 2))
+    fromExtension(relay, { type: 'reply', id: ids[2], result: { ok: true, byteLength: 0 } })
+    await roundTrip(relay, other)
+    slow.socket.resume()
+
+    // Assert
+    assert.deepEqual(
+      [await slow.inbox.next(), await slow.inbox.next(), await slow.inbox.next()],
+      [partOf(1, 0, 1), partOf(2, 0, 2), { type: 'reply', id: 3, result: { ok: true, byteLength: 0 } }]
+    )
+
+    await roundTrip(relay, slow)
+  })
+
+  it("should pass on the extension's frames and a slow client's cancel while that client's socket is full", async (context) => {
+    // Arrange
+    const relay = await startRelay(context)
+    const [slow, other] = [await connectClient(relay), await connectClient(relay)]
+    const relayId = await requestFrom(relay, slow, 1)
+    stopReading(slow)
+    fromExtension(relay, partOf(relayId, 0, 1))
+
+    // Act
+    await roundTrip(relay, other)
+    send(slow, { type: 'cancel', id: 1 })
+    const cancel = await relay.extension.next()
+
+    // Assert
+    assert.deepEqual(cancel, { type: 'cancel', id: relayId })
+    await roundTrip(relay, other)
+  })
+
+  it('should drop the queued parts of a request its client cancels, and deliver the rest in order', async (context) => {
+    // Arrange - the first request's part fills the socket, so the second request's part waits in the queue
+    const relay = await startRelay(context)
+    const [slow, other] = [await connectClient(relay), await connectClient(relay)]
+    const [kept, cancelled] = [await requestFrom(relay, slow, 1), await requestFrom(relay, slow, 2)]
+    stopReading(slow)
+    fromExtension(relay, partOf(kept, 0, 1))
+    fromExtension(relay, partOf(cancelled, 0, 2))
+    await roundTrip(relay, other)
+
+    // Act
+    send(slow, { type: 'cancel', id: 2 })
+    await relay.extension.next()
+    fromExtension(relay, { type: 'reply', id: kept, result: { ok: true, byteLength: FILE_CHUNK_BYTES } })
+    await roundTrip(relay, other)
+    slow.socket.resume()
+
+    // Assert
+    assert.deepEqual(
+      [await slow.inbox.next(), await slow.inbox.next()],
+      [partOf(1, 0, 1), { type: 'reply', id: 1, result: { ok: true, byteLength: FILE_CHUNK_BYTES } }]
+    )
+
+    await roundTrip(relay, slow)
+  })
+
+  it("should drop a request's queued parts when its error comes, and still deliver the error", async (context) => {
+    // Arrange - the first part fills the socket, so the second waits in the queue
+    const relay = await startRelay(context)
+    const [slow, other] = [await connectClient(relay), await connectClient(relay)]
+    const relayId = await requestFrom(relay, slow, 1)
+    stopReading(slow)
+    fromExtension(relay, partOf(relayId, 0, 1))
+    fromExtension(relay, partOf(relayId, 1, 2))
+
+    // Act
+    fromExtension(relay, { type: 'reply', id: relayId, error: 'The caller gave up after 524288 bytes' })
+    await roundTrip(relay, other)
+    slow.socket.resume()
+
+    // Assert
+    assert.deepEqual(
+      [await slow.inbox.next(), await slow.inbox.next()],
+      [partOf(1, 0, 1), { type: 'reply', id: 1, error: 'The caller gave up after 524288 bytes' }]
+    )
+
+    await roundTrip(relay, slow)
+  })
+
+  it("should cancel a closed slow client's requests and drop its queued lines, serving the other clients", async (context) => {
+    // Arrange
+    const relay = await startRelay(context)
+    const [slow, other] = [await connectClient(relay), await connectClient(relay)]
+    const [first, second] = [await requestFrom(relay, slow, 1), await requestFrom(relay, slow, 2)]
+    stopReading(slow)
+    fromExtension(relay, partOf(first, 0, 1))
+    fromExtension(relay, partOf(second, 0, 2))
+    await roundTrip(relay, other)
+
+    // Act
+    slow.socket.destroy()
+    const cancels = [await relay.extension.next(), await relay.extension.next()]
+    fromExtension(relay, partOf(first, 1, 3))
+
+    // Assert
+    assert.deepEqual(cancels, [
+      { type: 'cancel', id: first },
+      { type: 'cancel', id: second },
+    ])
+
+    await roundTrip(relay, other)
+  })
+
+  it('should end a slow client that says it cannot use the host after what its socket holds, discarding its queue', async (context) => {
+    // Arrange - a listening slow client whose socket holds one part, with another part and an event in its queue
+    const relay = await startRelay(context)
+    const [slow, other] = [await connectClient(relay), await connectClient(relay)]
+    const [first, second] = [await requestFrom(relay, slow, 1), await requestFrom(relay, slow, 2)]
+    send(slow, { type: 'listen' })
+    await relay.extension.next()
+    stopReading(slow)
+    fromExtension(relay, partOf(first, 0, 1))
+    fromExtension(relay, partOf(second, 0, 2))
+    fromExtension(relay, eventAt('1700000001.000100'))
+    await roundTrip(relay, other)
+    const closed = closeOf(slow)
+
+    // Act
+    send(slow, hostDiagnostic('revision-mismatch', 'host-client', {}, 'restart-browser-and-app'))
+    const cancels = [await relay.extension.next(), await relay.extension.next()]
+    fromExtension(relay, partOf(first, 1, 3))
+    fromExtension(relay, eventAt('1700000002.000100'))
+    await roundTrip(relay, other)
+    slow.socket.resume()
+    await closed
+
+    // Assert - the socket gave what it held, then its end, and nothing queued or later
+    assert.deepEqual(cancels, [
+      { type: 'cancel', id: first },
+      { type: 'cancel', id: second },
+    ])
+
+    assert.deepEqual(await slow.inbox.next(), partOf(1, 0, 1))
+    assert.equal(slow.inbox.size(), 0)
+    await roundTrip(relay, other)
+  })
+
+  it("should close every client when the browser's pipe ends in the middle of a download", async (context) => {
+    // Arrange
+    const relay = await startRelay(context)
+    const client = await connectClient(relay)
+    const relayId = await requestFrom(relay, client, 1)
+    fromExtension(relay, partOf(relayId, 0, 1))
+    assert.deepEqual(await client.inbox.next(), partOf(1, 0, 1))
+    const closed = closeOf(client)
+
+    // Act
+    relay.input.end()
+
+    // Assert
+    await closed
+    assert.equal(client.inbox.size(), 0)
+  })
+})
+
+// The relay's own end of each connection a client makes from now on, in the order they come. Its listeners run after
+// the relay's, so an event seen here was handled by the relay first.
+const serverEnds = (relay: IRelay): IQueue<Socket> => {
+  const sockets = createQueue<Socket>()
+  relay.server.on('connection', sockets.put)
+
+  return sockets
+}
+
+// Resolves once the relay's end of a connection has been sent a whole line, which the relay has then handled.
+const lineReceived = (socket: Socket): Promise<void> =>
+  new Promise((resolve) => {
+    const onData = (chunk: Buffer | string): void => {
+      if (String(chunk).includes('\n')) {
+        socket.off('data', onData)
+        resolve()
+      }
+    }
+
+    socket.on('data', onData)
+  })
+
+describe('[host] Relay - a refusal while the client reads slowly', () => {
+  it('should send a refused client what its socket holds, then the diagnostic across two drains, then end', async (context) => {
+    // Arrange - a host hello longer than a socket holds fills the socket; the extension leg's state waits behind it
+    const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
+    const browserApp = `${'x'.repeat(FILE_CHUNK_BYTES)}.app`
+    const { server, input, frames } = await startTestRelay(context, socketPath, browserApp)
+    const relay: IRelay = { server, socketPath, input, extension: frames }
+    await relay.extension.next()
+    fromExtension(relay, EXTENSION_HELLO)
+    const ends = serverEnds(relay)
+    const refused: IClient = { socket: createConnection(socketPath), inbox: createQueue<unknown>() }
+    refused.socket.pause()
+    refused.socket.setEncoding('utf8')
+    refused.socket.on('data', createLineReader(refused.inbox.put))
+    const closed = closeOf(refused)
+    const relayEnd = await ends.next()
+    const handled = lineReceived(relayEnd)
+    const componentVersion = 'v'.repeat(FILE_CHUNK_BYTES)
+    const host = {
+      type: 'hello',
+      role: 'host',
+      protocolRevision: PROTOCOL_REVISION,
+      componentVersion: HOST_VERSION,
+      browserApp,
+    }
+
+    // Act - a hello of revision 2 whose diagnostic, naming its long version, fills the socket again
+    send(refused, { type: 'hello', role: 'client', protocolRevision: 2, componentVersion })
+    await handled
+    fromExtension(relay, eventAt('1700000001.000100'))
+    refused.socket.resume()
+    await closed
+
+    // Assert - the hello it held, the diagnostic, and nothing queued or later
+    assert.deepEqual(
+      [await refused.inbox.next(), await refused.inbox.next()],
+      [
+        host,
+        hostDiagnostic(
+          'revision-mismatch',
+          'host-client',
+          { role: 'client', protocolRevision: 2, componentVersion },
+          'restart-browser-and-app'
+        ),
+      ]
+    )
+
+    assert.equal(refused.inbox.size(), 0)
+    const other: IClient = { socket: createConnection(socketPath), inbox: createQueue<unknown>() }
+    other.socket.setEncoding('utf8')
+    other.socket.on('data', createLineReader(other.inbox.put))
+    assert.deepEqual(await other.inbox.next(), host)
+    send(other, CLIENT_HELLO)
+    assert.deepEqual(await other.inbox.next(), { type: 'extension-leg', state: 'ready' })
+    await roundTrip(relay, other)
+    other.socket.destroy()
+  })
+})
+
+describe('[host] Relay - a client that half-closes', () => {
+  it('should deliver the replies a slow client was already given, in order, then end, cancelling what is pending', async (context) => {
+    // Arrange - a large reply fills the socket, a second waits in the queue, and a third request is still pending
+    const relay = await startRelay(context)
+    const ends = serverEnds(relay)
+    const [slow, other] = [await connectClient(relay), await connectClient(relay)]
+    const slowEnd = await ends.next()
+    const ids = [
+      await requestFrom(relay, slow, 1),
+      await requestFrom(relay, slow, 2),
+      await requestFrom(relay, slow, 3),
+    ]
+    stopReading(slow)
+    const large = { ok: true, text: 'x'.repeat(FILE_CHUNK_BYTES) }
+    fromExtension(relay, { type: 'reply', id: ids[0], result: large })
+    fromExtension(relay, { type: 'reply', id: ids[1], result: { ok: true } })
+    await roundTrip(relay, other)
+    const readEnded = once(slowEnd, 'end')
+    const closed = closeOf(slow)
+
+    // Act
+    slow.socket.end()
+    await readEnded
+    const cancel = await relay.extension.next()
+    fromExtension(relay, { type: 'reply', id: ids[2], result: { ok: true } })
+    await roundTrip(relay, other)
+    slow.socket.resume()
+    await closed
+
+    // Assert - both replies it was given, in order, then its end, and nothing later
+    assert.deepEqual(cancel, { type: 'cancel', id: ids[2] })
+
+    assert.deepEqual(
+      [await slow.inbox.next(), await slow.inbox.next()],
+      [
+        { type: 'reply', id: 1, result: large },
+        { type: 'reply', id: 2, result: { ok: true } },
+      ]
+    )
+
+    assert.equal(slow.inbox.size(), 0)
+    await roundTrip(relay, other)
+  })
+
+  it('should end at once the connection of a client that half-closes with nothing queued or pending', async (context) => {
+    // Arrange
+    const relay = await startRelay(context)
+    const [leaving, other] = [await connectClient(relay), await connectClient(relay)]
+    const closed = closeOf(leaving)
+
+    // Act
+    leaving.socket.end()
+
+    // Assert
+    await closed
+    assert.equal(leaving.inbox.size(), 0)
+    await roundTrip(relay, other)
+  })
+})
+
 // The host's diagnostic for a leg, as the relay sends it.
 const hostDiagnostic = (
   reason: string,
@@ -577,7 +983,7 @@ describe('[host] Relay - client handshake', () => {
     await roundTrip(relay, client)
   })
 
-  for (const revision of [PROTOCOL_REVISION - 1, PROTOCOL_REVISION + 1]) {
+  for (const revision of [1, 2, PROTOCOL_REVISION + 1]) {
     it(`should refuse a client of revision ${revision} with its diagnostic and end its connection`, async (context) => {
       // Arrange
       const relay = await startRelay(context)
@@ -683,7 +1089,8 @@ describe('[host] Relay - client handshake', () => {
 
 describe('[host] Relay - extension handshake', () => {
   for (const [revision, recovery] of [
-    [PROTOCOL_REVISION - 1, 'update-extension'],
+    [1, 'update-extension'],
+    [2, 'update-extension'],
     [PROTOCOL_REVISION + 1, 'update-app'],
   ] as const) {
     it(`should answer an extension of revision ${revision} with its diagnostic, which says ${recovery}`, async (context) => {

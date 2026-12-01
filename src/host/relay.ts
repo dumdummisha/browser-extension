@@ -22,6 +22,7 @@ import {
   type BridgeIncompatible,
   BridgeIncompatibleSchema,
   type ClientHello,
+  type ClientMessage,
   ClientHelloSchema,
   ClientMessageSchema,
   ExtensionFrameSchema,
@@ -59,15 +60,117 @@ type ExtensionLegState =
   | { readonly state: 'awaiting-hello' | 'ready' }
   | { readonly state: 'incompatible'; readonly diagnostic: BridgeIncompatible }
 
-// A client connection and its leg: awaiting its hello, agreed as a client or as a host taking the socket over, or
-// refused, once the relay sent it the diagnostic and ended it.
+// A line on its way to a client: a download part, tagged with the relay's id of its request so the part can be
+// dropped while it waits; any other line; or the end of the connection.
+type QueuedLine =
+  | { readonly kind: 'part'; readonly line: string; readonly requestId: number }
+  | { readonly kind: 'other'; readonly line: string }
+  | { readonly kind: 'end' }
+
+// What a client is sent, in order, without writing past what its socket takes: while the socket is full its lines wait
+// in queue, and the next drain flushes them, waiting again at each write that fills the socket. flowing: lines go
+// straight to the socket; blocked: they queue; closing: the queue holds what goes before the end (a refused
+// connection's diagnostic, or what a client that half-closed was already given) and admits nothing more; ended: the end
+// went out; closed: the socket closed. Only the outbox ends the socket, and nothing is written once it ended or closed.
+class ClientOutbox {
+  private state: 'flowing' | 'blocked' | 'closing' | 'ended' | 'closed' = 'flowing'
+  private queue: QueuedLine[] = []
+
+  constructor(private readonly socket: Socket) {}
+
+  // A line for the client; a part names the relay's id of its request.
+  public enqueue(line: string, partOf: number | null = null): void {
+    const queued: QueuedLine = partOf === null ? { kind: 'other', line } : { kind: 'part', line, requestId: partOf }
+
+    if (this.state === 'flowing') {
+      this.write(queued)
+    } else if (this.state === 'blocked') {
+      this.queue.push(queued)
+    }
+  }
+
+  // Drops the parts of the request still waiting in the queue; one already handed to the socket stays.
+  public drop(requestId: number): void {
+    this.queue = this.queue.filter((queued) => queued.kind !== 'part' || queued.requestId !== requestId)
+  }
+
+  // Ends the connection after the diagnostic, if any, discarding every line still waiting.
+  public end(diagnostic: string | null): void {
+    this.closeAfter(diagnostic === null ? [] : [{ kind: 'other', line: diagnostic }])
+  }
+
+  // Ends the connection after every line still waiting, admitting nothing more.
+  public finish(): void {
+    this.closeAfter(this.queue)
+  }
+
+  public closed(): void {
+    this.socket.off('drain', this.flush)
+    this.queue = []
+    this.state = 'closed'
+  }
+
+  private closeAfter(lines: readonly QueuedLine[]): void {
+    if (this.state !== 'flowing' && this.state !== 'blocked') {
+      return
+    }
+
+    const isFlowing = this.state === 'flowing'
+    this.queue = [...lines, { kind: 'end' }]
+    this.state = 'closing'
+
+    // A blocked socket's pending drain flushes the queue; a flowing one has none, so it is flushed now.
+    if (isFlowing) {
+      this.flush()
+    }
+  }
+
+  // Writes the waiting lines in order until the queue empties, the end goes out, or a write fills the socket again.
+  private readonly flush = (): void => {
+    for (let queued = this.queue.shift(); queued !== undefined; queued = this.queue.shift()) {
+      if (!this.write(queued)) {
+        return
+      }
+    }
+
+    if (this.state === 'blocked') {
+      this.state = 'flowing'
+    }
+  }
+
+  // Writes one line, or the end; false once the socket is full or ended, so nothing more goes now.
+  private write(queued: QueuedLine): boolean {
+    if (queued.kind === 'end') {
+      this.queue = []
+      this.state = 'ended'
+      this.socket.end()
+      return false
+    }
+
+    if (this.socket.write(queued.line)) {
+      return true
+    }
+
+    if (this.state === 'flowing') {
+      this.state = 'blocked'
+    }
+
+    this.socket.once('drain', this.flush)
+
+    return false
+  }
+}
+
+// A client connection, its leg and its outbox: awaiting its hello, agreed as a client or as a host taking the socket
+// over, or refused, once the relay sent it the diagnostic and ended it.
 interface IClientConnection {
   readonly socket: Socket
+  readonly outbox: ClientOutbox
   leg: 'awaiting-hello' | ClientHello['role'] | 'refused'
 }
 
 interface IPendingRequest {
-  readonly client: Socket
+  readonly client: IClientConnection
   readonly clientId: number
 }
 
@@ -276,7 +379,10 @@ const clearSocketPath = async (socketPath: string, componentVersion: string, sto
 // client to send listen. It tells the extension each time a listener attaches, so the extension sends its status and
 // every waiting event. An incompatible extension leg carries no normal traffic, while the socket keeps listening to
 // hand its diagnostic to every client that connects. The relay lives as long as the browser's pipe: when input ends,
-// the socket closes and the process can exit.
+// the socket closes and the process can exit. A download's reply comes in parts, each passed to the client that asked,
+// and each part's ack goes back to the extension only from that client. Each client's lines wait in its own queue while
+// its socket is full; a download's parts waiting there go when their request ends, and a refused connection gets its
+// diagnostic and end through that queue.
 export const startNativeHostRelay = async ({
   input,
   output,
@@ -294,7 +400,7 @@ export const startNativeHostRelay = async ({
   // Ends a takeover still under way when the browser's pipe ends or the takeover's deadline passes.
   const takeoverStop = new AbortController()
   let extensionLeg: ExtensionLegState = { state: 'awaiting-hello' }
-  let listener: Socket | null = null
+  let listener: IClientConnection | null = null
   let nextId = 1
 
   // Chrome closes the pipe on a frame larger than HOST_MESSAGE_MAX_BYTES, which would cut off the listener and every
@@ -310,8 +416,13 @@ export const startNativeHostRelay = async ({
     return true
   }
 
-  const toClient = (client: Socket, message: RelayMessage | RelayControl | HostHello): void => {
-    client.write(encodeLine(message))
+  // Every line a client gets goes through its outbox, in order; partOf tags a download part with its request's id.
+  const toClient = (
+    client: IClientConnection,
+    message: RelayMessage | RelayControl | HostHello,
+    partOf: number | null = null
+  ): void => {
+    client.outbox.enqueue(encodeLine(message), partOf)
   }
 
   const extensionLegControl = (): RelayControl =>
@@ -320,19 +431,20 @@ export const startNativeHostRelay = async ({
       : { type: 'extension-leg', state: extensionLeg.state }
 
   const announceExtensionLeg = (): void => {
-    for (const { socket, leg } of clients) {
-      if (leg !== 'refused') {
-        toClient(socket, extensionLegControl())
+    for (const client of clients) {
+      if (client.leg !== 'refused') {
+        toClient(client, extensionLegControl())
       }
     }
   }
 
-  // Tells the extension the caller of each pending request that matches has given up, and forgets the request, so a
-  // reply that still comes reaches nobody. Nothing goes out once the browser's pipe has ended.
+  // Tells the extension the caller of each pending request that matches has given up, and forgets the request and its
+  // queued parts, so a reply or part that still comes reaches nobody. Nothing goes out once the browser's pipe has ended.
   const cancelPending = (isGivenUp: (request: IPendingRequest) => boolean): void => {
     for (const [id, request] of pending) {
       if (isGivenUp(request)) {
         pending.delete(id)
+        request.client.outbox.drop(id)
         if (pipe.isOpen) {
           toExtension({ type: 'cancel', id })
         }
@@ -344,18 +456,50 @@ export const startNativeHostRelay = async ({
   // without a word to the extension, since no normal traffic crosses an incompatible leg.
   const extensionLegFailed = (diagnostic: BridgeIncompatible): void => {
     extensionLeg = { state: 'incompatible', diagnostic }
+
+    for (const [id, { client }] of pending) {
+      client.outbox.drop(id)
+    }
+
     pending.clear()
     listener = null
     announceExtensionLeg()
   }
 
-  // The client gets the diagnostic and the end of its connection: its leg carries nothing more.
-  const refuse = (client: IClientConnection, diagnostic: BridgeIncompatible): void => {
+  // The client's leg carries nothing more: its requests are given up, it stops listening, and its outbox discards what
+  // waits and sends the diagnostic, if any, then the end of its connection.
+  const closeClient = (client: IClientConnection, diagnostic: BridgeIncompatible | null): void => {
     client.leg = 'refused'
-    client.socket.end(encodeLine(diagnostic))
+    cancelPending((request) => request.client === client)
+
+    if (listener === client) {
+      listener = null
+    }
+
+    client.outbox.end(diagnostic === null ? null : encodeLine(diagnostic))
   }
 
-  const relayClientMessage = (client: Socket, raw: unknown): void => {
+  // A client that half-closed sends nothing more: it stops listening, its pending requests are given up and their
+  // queued parts dropped, and it gets the lines it was already given before its end.
+  const finishClient = (client: IClientConnection): void => {
+    if (listener === client) {
+      listener = null
+    }
+
+    cancelPending((request) => request.client === client)
+    client.outbox.finish()
+  }
+
+  // Passes a part's ack on under the extension's id of the client's own pending request, so only the client that sent
+  // the download can grant its next part; an ack of a request it does not hold is dropped.
+  const ackPart = (client: IClientConnection, ack: Extract<ClientMessage, { type: 'part-ack' }>): void => {
+    const [id] = [...pending].find(([, request]) => request.client === client && request.clientId === ack.id) ?? []
+    if (id !== undefined) {
+      toExtension({ ...ack, id })
+    }
+  }
+
+  const relayClientMessage = (client: IClientConnection, raw: unknown): void => {
     const message = ClientMessageSchema.parse(raw)
 
     if (extensionLeg.state !== 'ready') {
@@ -386,6 +530,9 @@ export const startNativeHostRelay = async ({
         listener = client
         toExtension({ type: 'listener' })
         return
+      case 'part-ack':
+        ackPart(client, message)
+        return
       case 'ack':
         // Only the listener was sent the event, so only its ack can mean the app committed it. An event's id is bounded
         // (event-id.ts), so an ack too large to pass on names no event.
@@ -405,8 +552,7 @@ export const startNativeHostRelay = async ({
     const diagnostic = BridgeIncompatibleSchema.safeParse(raw)
     if (diagnostic.success) {
       warn(`A client cannot use this host: ${incompatibilityMessage(diagnostic.data)}`)
-      client.leg = 'refused'
-      client.socket.end()
+      closeClient(client, null)
       return
     }
 
@@ -414,7 +560,7 @@ export const startNativeHostRelay = async ({
       case 'awaiting-hello': {
         const reading = readHello(raw, ClientHelloSchema, local, 'host-client')
         if (reading.kind === 'incompatible') {
-          refuse(client, reading.diagnostic)
+          closeClient(client, reading.diagnostic)
         } else {
           client.leg = reading.hello.role
         }
@@ -436,7 +582,7 @@ export const startNativeHostRelay = async ({
           throw new Error('A client said hello twice')
         }
 
-        relayClientMessage(client.socket, raw)
+        relayClientMessage(client, raw)
     }
   }
 
@@ -477,8 +623,19 @@ export const startNativeHostRelay = async ({
     relayExtensionFrame(raw)
   }
 
+  // A part goes to the client of its pending request, which it keeps; the reply ends the request and drops its parts
+  // still queued, but is itself delivered.
   const relayExtensionFrame = (raw: unknown): void => {
     const frame = ExtensionFrameSchema.parse(raw)
+    if (frame.type === 'reply-part') {
+      const request = pending.get(frame.id)
+      if (request !== undefined) {
+        toClient(request.client, { ...frame, id: request.clientId }, frame.id)
+      }
+
+      return
+    }
+
     if (frame.type !== 'reply') {
       // With no listener the extension still holds the events, and sends them again when one attaches.
       if (listener !== null) {
@@ -494,12 +651,14 @@ export const startNativeHostRelay = async ({
     }
 
     pending.delete(frame.id)
+    request.client.outbox.drop(frame.id)
     toClient(request.client, { ...frame, id: request.clientId })
   }
 
   // Each client's listeners go in before its hello, then the state of the extension leg follows.
-  const server = createServer((client) => {
-    const connection: IClientConnection = { socket: client, leg: 'awaiting-hello' }
+  // A client's end of input does not end the relay's side: its outbox does, once what it holds went out.
+  const server = createServer({ allowHalfOpen: true }, (client) => {
+    const connection: IClientConnection = { socket: client, outbox: new ClientOutbox(client), leg: 'awaiting-hello' }
     clients.add(connection)
     client.setEncoding('utf8')
     const readLines = createLineReader((raw) => receiveClientLine(connection, raw), CLIENT_LINE_MAX_LENGTH)
@@ -515,20 +674,23 @@ export const startNativeHostRelay = async ({
     })
 
     client.on('error', (error) => warn(`A client connection failed: ${error.message}`))
+    client.on('end', () => finishClient(connection))
 
-    // A client whose connection closed can take no reply, so its pending requests are given up.
+    // A client whose connection closed can take no reply, so its pending requests are given up and nothing more is
+    // written to it.
     client.on('close', () => {
       clients.delete(connection)
+      connection.outbox.closed()
 
-      if (listener === client) {
+      if (listener === connection) {
         listener = null
       }
 
-      cancelPending((request) => request.client === client)
+      cancelPending((request) => request.client === connection)
     })
 
-    toClient(client, hello)
-    toClient(client, extensionLegControl())
+    toClient(connection, hello)
+    toClient(connection, extensionLegControl())
   })
 
   // The extension's listeners go in before the host's hello, which goes out before the socket is taken, since a

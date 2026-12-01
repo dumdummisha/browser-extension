@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { COMPONENT_VERSION } from '../host/component-version.js'
+import { armDeadline } from '../protocol/deadline-timer.js'
 import { type BridgeEvent, type BridgePlatform, platformOf } from '../protocol/events.js'
 import type { ConnectionState } from '../protocol/handshake.js'
 import type { BridgeIncompatible, RelayMessage } from '../protocol/messages.js'
 import {
   chunkCount,
   chunkRange,
+  FILE_DOWNLOAD_MAX_BYTES,
   type PreparedUpload,
   SLACK_BRIDGE_METHODS,
   type SlackAccount,
@@ -22,8 +24,10 @@ import {
   type TabBridgeParams,
   type TabBridgeResult,
 } from '../protocol/tab.js'
+import { DownloadStream, type ReplyPart } from './download-stream.js'
 import { BridgeError, RelayConnection } from './relay-connection.js'
 
+export { FileTooLargeError } from './download-stream.js'
 export { BridgeError, BridgeIncompatibleError } from './relay-connection.js'
 
 // A client of the relay's socket (src/host/relay.ts): the app's Slack calls, file transfers and, once it listens, the
@@ -32,7 +36,8 @@ export { BridgeError, BridgeIncompatibleError } from './relay-connection.js'
 // (the browser quit, the extension reloaded) and sends listen again once ready, so it stays the listener. A client that
 // does not listen connects again on its next request.
 
-// The default request timeout: an upload's bytes go to Slack within one request.
+// The default request timeout: an upload's bytes go to Slack within one request, and a download's whole transfer within
+// one.
 export const REQUEST_TIMEOUT_MS = 120_000
 export const RECONNECT_DELAY_MS = 2_000
 
@@ -63,6 +68,30 @@ export interface IBridgeClientOptions {
 
 type BridgeMethod = SlackBridgeMethod | TabBridgeMethod
 
+// Why a request may not go out now: its caller gave up or its deadline passed; null when it may.
+const unsendable = (method: BridgeMethod, signal: AbortSignal | undefined, deadline: number): BridgeError | null => {
+  if (signal?.aborted === true) {
+    return new BridgeError(`The caller abandoned ${method} before it was sent`)
+  }
+
+  if (deadline - Date.now() <= 0) {
+    return new BridgeError(`The caller's deadline passed before ${method} was sent`)
+  }
+
+  return null
+}
+
+// Tries the call's cancel once. The call's own outcome stands whether or not the cancel is delivered. Only a download
+// also stops on its own at its deadline in the extension; a page call already handed over has no such stop, and a tab
+// command does not look at its caller giving up.
+const cancelOnce = (connection: RelayConnection, id: number): void => {
+  try {
+    connection.send({ type: 'cancel', id })
+  } catch {
+    // The call settles all the same.
+  }
+}
+
 export class BridgeClient {
   private connection: RelayConnection | null = null
   private handler: EventHandler | null = null
@@ -77,7 +106,15 @@ export class BridgeClient {
   private nextId = 1
   private isClosed = false
 
-  constructor(private readonly options: IBridgeClientOptions) {}
+  // Only a finite request timeout is accepted: NaN and positive infinity would leave every wait without a deadline it
+  // can reach.
+  constructor(private readonly options: IBridgeClientOptions) {
+    if (!Number.isFinite(options.requestTimeoutMs)) {
+      throw new RangeError(
+        `The bridge client's requestTimeoutMs must be a finite number of milliseconds, not ${options.requestTimeoutMs}`
+      )
+    }
+  }
 
   // Starts taking events. The client connects in the background and keeps connecting while the relay is away; the
   // status stream says when it is connected. Each connection's handshake is waited for within the client's request
@@ -121,8 +158,8 @@ export class BridgeClient {
   }
 
   // signal, on this and the other Slack methods: aborting it abandons the call, and only that call. It rejects at once,
-  // and once the cancel reaches the extension, nothing more of the call is handed to a Slack page; what was already
-  // handed over still goes out.
+  // and once the cancel reaches the extension, nothing more of the call is handed to a Slack page, and a download's
+  // fetch stops; what was already handed to a page still goes out.
   public async call(
     account: SlackAccount,
     method: SlackMethod,
@@ -135,15 +172,48 @@ export class BridgeClient {
     return slackCall.result.parse(answer)
   }
 
-  // A private file, pulled from the extension chunk by chunk as the stream is read.
+  // A private file, streamed from the extension part by part as the stream asks for more (download-stream.ts). The
+  // caller reads it to its end or destroys it; only the end means a complete file, and an error after some data means a
+  // prefix to discard. A file past FILE_DOWNLOAD_MAX_BYTES fails with FileTooLargeError. One deadline covers the whole
+  // download, its parts' delivery and any time the stream is left unread included.
   public async download(account: SlackAccount, url: string, signal?: AbortSignal): Promise<Readable> {
-    const { slackDownload } = SLACK_BRIDGE_METHODS
+    const method = 'slackDownload'
+    const params = SLACK_BRIDGE_METHODS.slackDownload.params.parse({ account, url })
+    const deadline = Date.now() + this.options.requestTimeoutMs
 
-    const { downloadId, byteLength } = slackDownload.result.parse(
-      await this.request('slackDownload', slackDownload.params.parse({ account, url }), signal)
-    )
+    const early = unsendable(method, signal, deadline)
+    if (early !== null) {
+      throw early
+    }
 
-    return Readable.from(this.downloadChunks(downloadId, byteLength, signal), { objectMode: false })
+    const connection = await this.ready(deadline, signal, method)
+
+    // Nothing asynchronous runs from here until the request is sent, with its call registered first, so no part can
+    // come before the download takes it.
+    return new Promise((resolve, reject) => {
+      const late = unsendable(method, signal, deadline)
+      if (late !== null) {
+        reject(late)
+        return
+      }
+
+      const id = this.nextId
+      const { requestTimeoutMs: timeoutMs } = this.options
+      const limitBytes = FILE_DOWNLOAD_MAX_BYTES
+      const download = new DownloadStream({ connection, id, limitBytes, timeoutMs, signal, resolve, reject })
+      connection.calls.set(id, download.call)
+
+      try {
+        connection.send({ type: 'request', id, method, params, deadline })
+      } catch (error) {
+        connection.calls.delete(id)
+        reject(error instanceof Error ? error : new BridgeError(String(error)))
+        return
+      }
+
+      this.nextId += 1
+      download.start(deadline)
+    })
   }
 
   // The first upload step: the bytes go to Slack, which answers the file's id; nobody sees the file until finishUpload.
@@ -206,21 +276,11 @@ export class BridgeClient {
     return Promise.resolve()
   }
 
-  private async *downloadChunks(downloadId: string, byteLength: number, signal?: AbortSignal): AsyncGenerator<Buffer> {
-    const { slackDownloadChunk } = SLACK_BRIDGE_METHODS
-
-    for (let index = 0; index < chunkCount(byteLength); index += 1) {
-      const params = slackDownloadChunk.params.parse({ downloadId, index })
-      const { data } = slackDownloadChunk.result.parse(await this.request('slackDownloadChunk', params, signal))
-      yield Buffer.from(data, 'base64')
-    }
-  }
-
   // Resolves with the extension's result. Rejects when no answer came: the connection dropped or turned out
   // incompatible, the call timed out, the caller abandoned it, or the extension answered an error; for a write, the
   // outcome is then unknown. The deadline is set before the connection is, and bounds the handshake, the request and
   // its reply alike: the request carries it, so the extension sends nothing of it to Slack once the client stopped
-  // waiting; an abandoned call is cancelled at the extension.
+  // waiting; an abandoned or timed-out call is cancelled at the extension.
   private async request(method: BridgeMethod, params: unknown, signal?: AbortSignal): Promise<unknown> {
     const deadline = Date.now() + this.options.requestTimeoutMs
 
@@ -233,14 +293,9 @@ export class BridgeClient {
     // Nothing asynchronous runs from here until the request is sent and registered, so the signal, the deadline and
     // the connection's state are checked where they hold for the send itself.
     return new Promise((resolve, reject) => {
-      if (signal?.aborted === true) {
-        reject(new BridgeError(`The caller abandoned ${method} before it was sent`))
-        return
-      }
-
-      const remainingMs = deadline - Date.now()
-      if (remainingMs <= 0) {
-        reject(new BridgeError(`The caller's deadline passed before ${method} was sent`))
+      const late = unsendable(method, signal, deadline)
+      if (late !== null) {
+        reject(late)
         return
       }
 
@@ -255,21 +310,30 @@ export class BridgeClient {
 
       this.nextId += 1
 
+      // A call that was abandoned or timed out is cancelled at the extension, while the connection can carry it: a
+      // closed or incompatible one already failed the call.
+      const cancel = (): void => {
+        if (connection.state === 'ready') {
+          cancelOnce(connection, id)
+        }
+      }
+
       const abandon = (): void => {
         connection.calls.delete(id)
-        clearTimeout(timer)
-        connection.send({ type: 'cancel', id })
+        clearDeadline()
+        cancel()
         reject(new BridgeError(`The caller abandoned ${method}`))
       }
 
-      const timer = setTimeout(() => {
+      const clearDeadline = armDeadline(deadline, () => {
         connection.calls.delete(id)
         signal?.removeEventListener('abort', abandon)
+        cancel()
         reject(new BridgeError(`The extension did not answer ${method} within ${this.options.requestTimeoutMs}ms`))
-      }, remainingMs)
+      })
 
       const release = (): void => {
-        clearTimeout(timer)
+        clearDeadline()
         signal?.removeEventListener('abort', abandon)
       }
 
@@ -343,6 +407,9 @@ export class BridgeClient {
 
   private receive(connection: RelayConnection, message: RelayMessage): void {
     switch (message.type) {
+      case 'reply-part':
+        this.receivePart(connection, message)
+        return
       case 'reply': {
         const call = connection.calls.get(message.id)
         if (call === undefined) {
@@ -373,6 +440,25 @@ export class BridgeClient {
       case 'status':
         this.publishStatus(message)
     }
+  }
+
+  // A part goes to its download. A part for a call that is no download breaks that call's sequence: it fails, and only
+  // it, and is cancelled at the extension.
+  private receivePart(connection: RelayConnection, part: ReplyPart): void {
+    const call = connection.calls.get(part.id)
+    if (call === undefined) {
+      return
+    }
+
+    if (call.part !== undefined) {
+      call.part(part)
+      return
+    }
+
+    connection.calls.delete(part.id)
+    call.release()
+    cancelOnce(connection, part.id)
+    call.reject(new BridgeError(`The extension sent a download part for ${call.method}, which downloads nothing`))
   }
 
   // Each platform's events are handled one at a time, in the order they came. The ack goes back on the connection that

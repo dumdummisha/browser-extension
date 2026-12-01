@@ -582,22 +582,58 @@ const downloadedBytes = (result: SlackDownloadResult): Uint8Array => {
 const noSlackTab = (account: SlackAccount): Error =>
   new Error(`${NO_SLACK_TAB_ERROR}: no open Slack tab is signed in as ${slackAccountId(account)}`)
 
-const isSignedIn = async (account: SlackAccount): Promise<boolean> => (await signedInPages(account)).length > 0
+// What the target's page answered the account's eligibility check; null for a page the extension cannot script, which
+// shows no account, as for identityRead.
+const eligibilityIn = async (
+  target: chrome.scripting.InjectionTarget,
+  account: SlackAccount
+): Promise<SlackPageResult | null> => {
+  const injection = await injected(target, { kind: 'eligibility', account }).catch(() => null)
 
-// A private file, fetched by the service worker in a turn of the workspace's pace, and only for an account an open Slack
-// tab is signed in as: when the turn starts, so a download no tab would make waits no gap, and again right before the
-// fetch, after the gap, where the page that ran a download used to check its account. A download for an account no tab
-// shows any more, or whose deadline passed, sends nothing.
+  return injection === null ? null : readPageResult(target.tabId, injection.answered)
+}
+
+// Throws unless an open Slack tab is signed in as the account with the API session the page's calls need (its saved
+// token, and an address on a workspace's Slack host), which the page checks so that neither leaves it. Every tab is
+// asked at once, and one eligible page admits the download. Otherwise the first page that answered for the account
+// refuses it with that page's reason; with none, no tab is signed in as the account.
+const assertEligible = async (account: SlackAccount): Promise<void> => {
+  const answers = await Promise.all(
+    (await slackTabs()).map(async ({ id }) => ({ tabId: id, result: await eligibilityIn({ tabId: id }, account) }))
+  )
+  if (answers.some(({ result }) => result?.kind === 'eligible')) {
+    return
+  }
+
+  const [refusal] = answers.flatMap(({ tabId, result }) =>
+    result === null || result.kind === 'other-account' ? [] : [{ tabId, result }]
+  )
+  if (refusal === undefined) {
+    throw noSlackTab(account)
+  }
+
+  const { tabId, result } = refusal
+  if (result.kind !== 'failed') {
+    throw unexpected(result)
+  }
+
+  throw new Error(`The Slack page in tab ${tabId} refused the download: ${PAGE_FAILURE_TEXT[result.failure]}`)
+}
+
+// A private file, fetched by the service worker in a turn of the workspace's pace, and only for an account eligible
+// for it (assertEligible): when the turn starts, so a download no tab would make waits no gap, and again right before
+// the fetch, after the gap, where the page that ran a download used to check its account and session. A download for
+// an account no longer eligible, or whose deadline passed, sends nothing.
 const downloadFromSlack = (account: SlackAccount, url: string, abandonment: IAbandonment): Promise<Uint8Array> =>
   pace.turn(account.teamId, abandonment, async (send) => {
-    if (!(await isSignedIn(account))) {
-      throw noSlackTab(account)
-    }
+    await assertEligible(account)
 
     const result = await send(async (unsent) => {
-      if (!(await isSignedIn(account))) {
+      try {
+        await assertEligible(account)
+      } catch (error) {
         unsent()
-        throw noSlackTab(account)
+        throw error
       }
 
       const fetched = await fetchSlackFile(url, abandonment.deadline)

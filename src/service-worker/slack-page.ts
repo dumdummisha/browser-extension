@@ -3,10 +3,13 @@ import { type SlackAccount, SlackAnswerSchema } from '../protocol/slack.js'
 
 // What the service worker asks of a Slack tab. Each command runs in the page's own world (MAIN), where Slack's client
 // keeps its state, through chrome.scripting. Every command but identity names the account it acts as, and acts only
-// when the tab is signed in as that account at that moment, and makes one request to Slack, which it sends only before
-// its deadline: when the caller stops waiting, in milliseconds since the epoch.
+// when the tab is signed in as that account at that moment. eligibility only checks that the account's saved API
+// session is one a call could use, for a download the service worker makes itself. call and upload each make one
+// request to Slack, which they send only before their deadline: when the caller stops waiting, in milliseconds since
+// the epoch.
 export type SlackPageCommand =
   | { readonly kind: 'identity' }
+  | { readonly kind: 'eligibility'; readonly account: SlackAccount }
   | {
       readonly kind: 'call'
       readonly account: SlackAccount
@@ -63,13 +66,14 @@ const HttpStatusSchema = z.number().int().min(100).max(599)
 // What a command answers, checked when it comes back, since the page's own scripts run in the same world. A command
 // that did not complete answers failed with its code, and with the HTTP status of the refusal for api-refused and
 // uploaded: the upload URL took the bytes; upload-refused: it answered a status other than 2xx, so Slack holds no
-// bytes.
+// bytes. eligible: the account eligibility named has a saved API session a call could use.
 export const SlackPageResultSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('identity'),
     identity: z.strictObject({ teamId: z.string(), userId: z.string(), teamName: z.string() }).nullable(),
   }),
   z.strictObject({ kind: z.literal('other-account') }),
+  z.strictObject({ kind: z.literal('eligible') }),
   z.strictObject({ kind: z.literal('answer'), answer: SlackAnswerSchema }),
   z.strictObject({ kind: z.literal('uploaded') }),
   z.strictObject({ kind: z.literal('upload-refused'), status: HttpStatusSchema }),
@@ -112,7 +116,7 @@ export const isAnsweredBySlack = (result: SlackPageResult): boolean =>
 // chrome.scripting serializes this function into the page, so it uses nothing from the module's scope. The signed-in
 // account is the workspace the tab shows (/client/<team>) and that workspace's user in the client's saved state. The
 // token is read here for the request the command makes and never leaves: the function answers only ids, Slack's
-// answers and whether an upload took. It
+// answers, whether an upload took and whether an account is eligible. It
 // posts the token, with the browser's cookies, only to the workspace's https address on Slack's own domain, and follows
 // no redirect with it, since the saved state is the page's to change. It writes nothing in the page. An error could quote what the page holds (a JSON parser quotes the text it
 // failed on), so none leaves the function: a command that fails answers failed with a fixed code (SLACK_PAGE_FAILURES).
@@ -333,6 +337,10 @@ export const runSlackPageCommand = async (command: SlackPageCommand): Promise<Sl
       SLACK_API_HOSTNAME.test(base.hostname)
     if (!isSlackApiBase) {
       throw new PageFailure('no-api-address')
+    }
+
+    if (command.kind === 'eligibility') {
+      return { kind: 'eligible' }
     }
 
     const apiUrl = new URL('/api/', base.origin)

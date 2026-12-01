@@ -90,7 +90,7 @@ describe('[store] Store archive - content', () => {
 describe('[store] Store archive - version', () => {
   it("should change the extension's version with every protocol revision", () => {
     // Act
-    const extensionVersion = readJson(join(EXTENSION_DIR, 'manifest.json')).version
+    const extensionVersion = z.string().parse(readJson(join(EXTENSION_DIR, 'manifest.json')).version)
 
     // Assert
     const restartReason =

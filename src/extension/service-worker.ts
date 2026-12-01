@@ -25,7 +25,7 @@ import {
 import type { BridgeStatus } from '../protocol/status.js'
 import { borrowedQueryString, freshRequestId } from '../service-worker/borrowed-query.js'
 import { answerRequest, type IAbandonment, type IPartChannel, PartCredit } from '../service-worker/bridge-requests.js'
-import { type FolderManifestRead, folderVersionDecision, RELOADED_FOR_KEY } from '../service-worker/folder-version.js'
+import { type FolderManifestRead, folderVersionDecision } from '../service-worker/folder-version.js'
 import { Forwarder } from '../service-worker/forwarder.js'
 import { HostHandshake } from '../service-worker/host-handshake.js'
 import {
@@ -36,6 +36,7 @@ import {
 } from '../service-worker/observed-message.js'
 import { openPendingQueue, PendingQueueWriter } from '../service-worker/pending-queue-writer.js'
 import { attachRelay, type IRelayScripting, probeRelay, RelayProbeSchema } from '../service-worker/relay-attachment.js'
+import { readReloadedFor, writeReloadedFor } from '../service-worker/reload-record.js'
 import { type PacedSend, paceGapMs, RequestPace } from '../service-worker/request-pace.js'
 import { serially } from '../service-worker/serially.js'
 import { type ISlackPage, SlackClientObserver } from '../service-worker/slack-client-observer.js'
@@ -907,7 +908,6 @@ const showIncompatibility = (diagnostic: BridgeIncompatible | null): void => {
 }
 
 const FolderManifestSchema = z.looseObject({ version: z.string() })
-const ReloadedForSchema = z.looseObject({ [RELOADED_FOR_KEY]: z.string().optional() })
 
 // The version in the extension's folder, read from its manifest.json on disk: chrome.runtime.getManifest() answers the
 // manifest the browser loaded the extension with, not the file.
@@ -925,8 +925,7 @@ const readFolderManifest = async (): Promise<FolderManifestRead> => {
 // Resolves whether the worker reloads the extension because its folder holds another version than the one built into
 // it (folder-version.ts). A check that cannot decide rejects with the reason, and the worker goes on as it is.
 const checkFolderVersion = async (): Promise<boolean> => {
-  const [folder, stored] = await Promise.all([readFolderManifest(), chrome.storage.local.get(RELOADED_FOR_KEY)])
-  const reloadedFor = ReloadedForSchema.parse(stored)[RELOADED_FOR_KEY] ?? null
+  const [folder, reloadedFor] = await Promise.all([readFolderManifest(), readReloadedFor(indexedDB)])
   const decision = folderVersionDecision(EXTENSION_VERSION, folder, reloadedFor)
 
   if (decision.kind === 'current') {
@@ -934,7 +933,7 @@ const checkFolderVersion = async (): Promise<boolean> => {
   }
 
   if (decision.kind === 'reload') {
-    await chrome.storage.local.set({ [RELOADED_FOR_KEY]: decision.remember })
+    await writeReloadedFor(indexedDB, decision.remember)
     chrome.runtime.reload()
 
     return true

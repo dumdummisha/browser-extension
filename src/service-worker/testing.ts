@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs'
 import type { TestContext } from 'node:test'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
 
-// Spec helpers: the fake Chrome events a service worker listens on, the extension's folder and storage its start reads,
-// the host's hello, callers' deadlines, and waits for the promises that can move on.
+// Spec helpers: the fake Chrome events a service worker listens on, the extension's folder its start reads, the host's
+// hello, callers' deadlines, and waits for the promises that can move on.
 
 type Listener = (...args: unknown[]) => unknown
 
@@ -51,18 +51,16 @@ export const fakeWebRequest = (): object => ({
 // The built extension's manifest, which the worker a spec loads was built with.
 export const BUILT_MANIFEST = readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8')
 
-// The extension's folder and storage as the service worker's start reads them (service-worker.ts checkFolderVersion):
-// getURL answers the folder's manifest.json as a data URL, which fetch reads with no network, reload counts the
-// worker's reloads, and storage.local keeps what the worker stores.
+// The extension's folder as the service worker's start reads it (service-worker.ts checkFolderVersion): getURL answers
+// the folder's manifest.json as a data URL, which fetch reads with no network, and reload counts the worker's reloads.
+// The folder version it reloaded for goes to the IndexedDB the spec gives the worker (reload-record.ts).
 export interface IFakeFolder {
   readonly getURL: (path: string) => string
   readonly reload: () => void
-  readonly storage: { readonly local: object }
-  readonly stored: Record<string, unknown>
   readonly reloads: () => number
 }
 
-export const fakeFolder = (manifest = BUILT_MANIFEST, stored: Record<string, unknown> = {}): IFakeFolder => {
+export const fakeFolder = (manifest = BUILT_MANIFEST): IFakeFolder => {
   let reloads = 0
 
   return {
@@ -76,17 +74,6 @@ export const fakeFolder = (manifest = BUILT_MANIFEST, stored: Record<string, unk
     reload: () => {
       reloads += 1
     },
-    storage: {
-      local: {
-        get: (key: string) => Promise.resolve(key in stored ? { [key]: stored[key] } : {}),
-        set: (items: Record<string, unknown>) => {
-          Object.assign(stored, items)
-
-          return Promise.resolve()
-        },
-      },
-    },
-    stored,
     reloads: () => reloads,
   }
 }

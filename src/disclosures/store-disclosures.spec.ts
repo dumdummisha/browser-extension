@@ -77,7 +77,7 @@ describe('[disclosures] Store disclosures', () => {
     const changed: IDisclosureInputs = {
       disclosures,
       manifest: {
-        permissions: [...manifest.permissions.filter((permission) => permission !== 'alarms'), 'notifications'],
+        permissions: [...manifest.permissions.filter((permission) => permission !== 'alarms'), 'storage'],
         host_permissions: ['https://example.com/*'],
         content_scripts: manifest.content_scripts.slice(0, 1).map((script) => ({ ...script, js: ['watcher.js'] })),
       },
@@ -88,7 +88,7 @@ describe('[disclosures] Store disclosures', () => {
 
     // Assert
     assert.deepEqual(mismatches, [
-      "The manifest's permission notifications has no disclosure",
+      "The manifest's permission storage has no disclosure",
       'The disclosed permission alarms is not in the manifest',
       "The manifest's host permission https://example.com/* has no disclosure",
       'The disclosed host permission <all_urls> is not in the manifest',
@@ -195,9 +195,9 @@ describe('[disclosures] Store disclosures', () => {
   it('should refuse to render disclosures that do not match the manifest', () => {
     // Arrange
     const { disclosures, manifest } = readDisclosureInputs()
-    const changed: IDisclosureInputs = { disclosures, manifest: { ...manifest, permissions: ['notifications'] } }
+    const changed: IDisclosureInputs = { disclosures, manifest: { ...manifest, permissions: ['storage'] } }
 
     // Act + Assert
-    assert.throws(() => renderStorePermissions(changed), /The manifest's permission notifications has no disclosure/u)
+    assert.throws(() => renderStorePermissions(changed), /The manifest's permission storage has no disclosure/u)
   })
 })

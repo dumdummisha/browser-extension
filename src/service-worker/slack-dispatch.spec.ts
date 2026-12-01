@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it, type Mock, type TestContext } from 'node:test'
+import { IDBFactory } from 'fake-indexeddb'
 import { FILE_CHUNK_BYTES } from '../protocol/slack.js'
 import type { SlackPageCommand } from './slack-page.js'
 import {
@@ -279,7 +280,6 @@ const fakeChrome = (): object => {
       getURL: folder.getURL,
       reload: folder.reload,
     },
-    storage: folder.storage,
     action: { setBadgeText: () => Promise.resolve(), setTitle: () => Promise.resolve() },
     tabs: {
       query: () =>
@@ -363,6 +363,7 @@ const startWorker = async (context: TestContext, tabs: IFakeTab[]): Promise<void
   browser.relayReads = []
   browser.injections = []
   browser.runInPage = runAtOnce
+  Object.defineProperty(globalThis, 'indexedDB', { value: new IDBFactory(), configurable: true })
   Object.defineProperty(globalThis, 'chrome', { value: fakeChrome(), configurable: true })
   workers += 1
   await import(`../extension/service-worker.js?worker=${workers}`)
@@ -525,7 +526,7 @@ before(() => {
 })
 
 after(() => {
-  for (const name of ['location', 'localStorage', 'chrome']) {
+  for (const name of ['location', 'localStorage', 'chrome', 'indexedDB']) {
     Reflect.deleteProperty(globalThis, name)
   }
 })

@@ -3,10 +3,9 @@
 // extension's folder: in Chrome for Testing 158, headless, a changed manifest version did not replace the stored worker,
 // and the extension's own reload did. So the worker compares the version the build compiled into it with the version in
 // its folder's manifest.json, and on a difference reloads the extension. It does that once per folder version: it
-// remembers the version it reloaded for, so a reload that left the same code running cannot loop.
-
-// The chrome.storage.local key under which the worker keeps the folder version it last reloaded for.
-export const RELOADED_FOR_KEY = 'reloadedForFolderVersion'
+// remembers the version it reloaded for (reload-record.ts), so a reload that left the same code running cannot loop. In
+// the same browser the new files ran about 10 ms after the stale worker started, after a browser restart and after a
+// worker start in a running browser alike, and over six starts it reloaded once.
 
 // The folder's manifest.json as the worker read it: its version, or why it could not be read.
 export type FolderManifestRead =

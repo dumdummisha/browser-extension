@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { before, beforeEach, describe, it } from 'node:test'
+import { IDBFactory } from 'fake-indexeddb'
 import type { FieldState, PageCommand, PageFind, PageOutcome, PointerState } from '../protocol/tab.js'
 import { chromeEvent, emit, fakeFolder, fakeWebRequest, HOST_HELLO } from './testing.js'
 
@@ -113,7 +114,6 @@ const fakeChrome = {
     getURL: folder.getURL,
     reload: folder.reload,
   },
-  storage: folder.storage,
   action: { setBadgeText: () => Promise.resolve(), setTitle: () => Promise.resolve() },
   tabs: {
     query: () => Promise.resolve([]),
@@ -190,6 +190,7 @@ const assertNoSecret = (answer: unknown): void => {
 }
 
 before(async () => {
+  Object.defineProperty(globalThis, 'indexedDB', { value: new IDBFactory(), configurable: true })
   Object.defineProperty(globalThis, 'chrome', { value: fakeChrome, configurable: true })
   await import('../extension/service-worker.js')
   await connected.promise

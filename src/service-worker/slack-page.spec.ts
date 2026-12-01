@@ -174,6 +174,77 @@ describe('[service-worker] Slack page - where the token goes', () => {
   })
 })
 
+describe("[service-worker] Slack page - a download's eligibility", () => {
+  const ELIGIBILITY: SlackPageCommand = { kind: 'eligibility', account: ACCOUNT }
+
+  it('should answer only that an account with an API session on a Slack host is eligible, sending nothing', async (context) => {
+    // Arrange
+    openSlackPage(context, () => savedConfig('https://example.slack.com/'))
+    const fetched = context.mock.method(globalThis, 'fetch', () => Promise.resolve(Response.json({ ok: true })))
+
+    // Act
+    const result = await runSlackPageCommand(ELIGIBILITY)
+
+    // Assert
+    assert.deepEqual(result, { kind: 'eligible' })
+    assert.equal(fetched.mock.callCount(), 0)
+  })
+
+  it("should refuse an account whose saved state keeps no token, no address, or an address that is not Slack's", async (context) => {
+    // Arrange
+    const team = { user_id: 'U0EXAMPLE1', name: 'Example' }
+
+    const states = [
+      JSON.stringify({ teams: { T0EXAMPLE1: { ...team, url: 'https://example.slack.com/' } } }),
+      JSON.stringify({ teams: { T0EXAMPLE1: { ...team, token: TOKEN } } }),
+      savedConfig('https://attacker.example/'),
+      savedConfig('http://example.slack.com/'),
+    ]
+
+    const fetched = context.mock.method(globalThis, 'fetch', () => Promise.resolve(Response.json({ ok: true })))
+
+    // Act
+    const results: SlackPageResult[] = []
+
+    for (const state of states) {
+      openSlackPage(context, () => state)
+      results.push(await runSlackPageCommand(ELIGIBILITY))
+    }
+
+    // Assert
+    assert.deepEqual(results, [
+      { kind: 'failed', failure: 'no-api-session', status: null },
+      { kind: 'failed', failure: 'no-api-session', status: null },
+      { kind: 'failed', failure: 'no-api-address', status: null },
+      { kind: 'failed', failure: 'no-api-address', status: null },
+    ])
+
+    assert.equal(fetched.mock.callCount(), 0)
+  })
+
+  it("should answer other-account for another user of the workspace and for another workspace's page", async (context) => {
+    // Arrange
+    const pages = [
+      {
+        pathname: '/client/T0EXAMPLE1/C0EXAMPLE1',
+        state: savedConfig('https://example.slack.com/', { user_id: 'U0OTHER001' }),
+      },
+      { pathname: '/client/T0OTHER001/C0EXAMPLE1', state: savedConfig('https://example.slack.com/') },
+    ]
+
+    // Act
+    const results: SlackPageResult[] = []
+
+    for (const { pathname, state } of pages) {
+      openSlackPage(context, () => state, pathname)
+      results.push(await runSlackPageCommand(ELIGIBILITY))
+    }
+
+    // Assert
+    assert.deepEqual(results, [{ kind: 'other-account' }, { kind: 'other-account' }])
+  })
+})
+
 // Chrome (from 140, the manifest's minimum) decodes base64 with Uint8Array.fromBase64, which Node 24 lacks; the page
 // gets it for the test, from Buffer.
 const decodeBase64InPage = (context: TestContext): void => {

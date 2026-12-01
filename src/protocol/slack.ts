@@ -133,8 +133,10 @@ export const SLACK_UPLOAD_METHODS = ['files.getUploadURLExternal', 'files.comple
 
 export type SlackUploadMethod = (typeof SLACK_UPLOAD_METHODS)[number]
 
-// What the transport sends Slack, each a request the extension compares with Slack's client's own request for the
-// same operation: every Web API method it calls, a private file's download, and an upload's bytes.
+// What the transport sends Slack: every Web API method it calls, a private file's download, and an upload's bytes. The
+// extension compares its first observed request of each Web API operation, and its first upload, since the service
+// worker started with Slack's client's own requests of the same operation; a download, which the service worker fetches
+// outside the page, is not compared, so the status never reports one.
 export const SlackOperationSchema = z.enum([
   ...SLACK_READ_METHODS,
   ...SLACK_WRITE_METHODS,

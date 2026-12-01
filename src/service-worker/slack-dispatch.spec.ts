@@ -38,13 +38,14 @@ interface IFakeRelay {
   readonly answer: () => Promise<unknown>
 }
 
-// A Slack tab: the document it shows, the account its page is signed in as, the relay of the running load of the
-// extension in that document (null for none), and how an injection of a new relay goes, at once unless a test holds it
-// or fails it.
+// A Slack tab: the document it shows, the account its page is signed in as, the API session Slack's client state keeps
+// for that account's workspace (its token and address), the relay of the running load of the extension in that
+// document (null for none), and how an injection of a new relay goes, at once unless a test holds it or fails it.
 interface IFakeTab {
   readonly id: number
   documentId: string
   account: IAccount
+  session: Readonly<Record<string, string>>
   relay: IFakeRelay | null
   injectRelay: () => Promise<void>
 }
@@ -75,6 +76,7 @@ const UPLOAD_ID = '00000000-0000-4000-8000-000000000001'
 const NOTES = 'made-up notes'
 const NOW = 1_794_900_000_000
 const DEADLINE = NOW + 60_000
+const SESSION = { token: 'xoxc-0000-made-up-token', url: `${API_ORIGIN}/` }
 
 // The gap the pace draws lies in this range (request-pace.ts).
 const GAP_MIN_MS = 500
@@ -237,7 +239,7 @@ const handedOver = (kind: SlackPageCommand['kind']): IHandOver[] =>
   browser.handOvers.filter(({ command }) => command.kind === kind)
 
 const deadlineOf = (handOver: IHandOver | undefined): number | null =>
-  handOver === undefined || handOver.command.kind === 'identity' ? null : handOver.command.deadline
+  handOver === undefined || !('deadline' in handOver.command) ? null : handOver.command.deadline
 
 const until = async (condition: () => boolean): Promise<void> => {
   for (let step = 0; step < 50 && !condition(); step += 1) {
@@ -266,6 +268,7 @@ const slackTab = (id: number, account: IAccount = { teamId: `T0DISPATCH${id}`, u
     id,
     documentId: `DOC-${id}`,
     account,
+    session: SESSION,
     relay: relayWith({ [API_ORIGIN]: clientQuery(account) }),
     injectRelay: () => {
       tab.relay = relayWith({ [API_ORIGIN]: clientQuery(account) })
@@ -439,8 +442,8 @@ const cutOff = (tab: IFakeTab): IFakeTab => {
 }
 
 // The page globals the page function reads, from the tab whose command runs: its address, and its storage, which holds
-// Slack's saved client state for the account it is signed in as and no activity session, and is frozen with no setItem,
-// so any write fails the command.
+// Slack's saved client state for the account it is signed in as, with the tab's session, and no activity session, and
+// is frozen with no setItem, so any write fails the command.
 before(() => {
   const page = {
     location: {
@@ -450,14 +453,8 @@ before(() => {
     },
     localStorage: Object.freeze({
       getItem: (key: string) => {
-        const { account } = shown()
-
-        const saved = {
-          name: 'Example',
-          user_id: account.userId,
-          token: 'xoxc-0000-made-up-token',
-          url: `${API_ORIGIN}/`,
-        }
+        const { account, session } = shown()
+        const saved = { name: 'Example', user_id: account.userId, ...session }
 
         return key === 'localConfig_v2' ? JSON.stringify({ teams: { [account.teamId]: saved } }) : null
       },
@@ -902,7 +899,7 @@ describe('[extension] Slack dispatch - tabs that cannot send', () => {
     await tick(context, GAP_MAX_MS)
     const uploaded = await upload
     const download = ask(3, 'slackDownload', { account: tab.account, url: FILE_URL })
-    await until(() => handedOver('identity').length === 2)
+    await until(() => handedOver('eligibility').length === 1)
     await settled()
     await tick(context, GAP_MAX_MS)
 
@@ -957,7 +954,15 @@ describe('[extension] Slack dispatch - downloads', () => {
     // Assert
     assert.partialDeepStrictEqual(reply, { type: 'reply', id: 1, result: { byteLength: FORCED_FILE.length } })
     assert.equal(await pulledText(reply, 2), FORCED_FILE)
-    assert.deepEqual([fetches.length, browser.handOvers.filter(({ command }) => command.kind !== 'identity')], [1, []])
+    assert.equal(fetches.length, 1)
+
+    assert.deepEqual(
+      browser.handOvers.filter(({ command }) => command.kind !== 'identity').map(({ command }) => command),
+      [
+        { kind: 'eligibility', account: tab.account },
+        { kind: 'eligibility', account: tab.account },
+      ]
+    )
   })
 
   it("should ask the pace once per download, so a workspace's next download waits a gap", async (context) => {
@@ -969,7 +974,7 @@ describe('[extension] Slack dispatch - downloads', () => {
 
     // Act
     const next = ask(2, 'slackDownload', { account: tab.account, url: FILE_URL })
-    await until(() => handedOver('identity').length === 3)
+    await until(() => handedOver('eligibility').length === 3)
     await settled()
     await tick(context, GAP_MIN_MS - 1)
     const beforeGap = fetches.length
@@ -1009,7 +1014,7 @@ describe('[extension] Slack dispatch - downloads', () => {
 
     // Act
     const next = ask(2, 'slackDownload', { account, url: FILE_URL })
-    await until(() => handedOver('identity').length === 3)
+    await until(() => handedOver('eligibility').length === 3)
     await settled()
     tab.account = { teamId: account.teamId, userId: 'U0OTHER001' }
     await tick(context, GAP_MAX_MS)
@@ -1023,6 +1028,88 @@ describe('[extension] Slack dispatch - downloads', () => {
 
     assert.equal(fetches.length, 1)
   })
+})
+
+// The sessions Slack's client state can keep for a signed-in account that the page's calls cannot use, and what the
+// download's refusal says of each.
+const NO_API_SESSION = "Slack's client keeps no API session for the workspace"
+
+const UNUSABLE_SESSIONS: readonly {
+  readonly name: string
+  readonly session: Readonly<Record<string, string>>
+  readonly refusal: string
+}[] = [
+  { name: 'no token', session: { url: SESSION.url }, refusal: NO_API_SESSION },
+  { name: 'no address', session: { token: SESSION.token }, refusal: NO_API_SESSION },
+  {
+    name: "an address that is not Slack's",
+    session: { ...SESSION, url: 'https://attacker.example/' },
+    refusal: "Slack's client keeps no Slack API address for the workspace",
+  },
+]
+
+describe('[extension] Slack dispatch - a download for an account without an API session', () => {
+  for (const [index, { name, session, refusal }] of UNUSABLE_SESSIONS.entries()) {
+    it(`should send nothing and leave no gap when the signed-in account's saved state keeps ${name}`, async (context) => {
+      // Arrange
+      const tab = await startOnTab(context, 91 + index)
+      supplyBase64(context)
+      const { fetches } = mockFileWithoutCors(context)
+      tab.session = session
+
+      // Act
+      const reply = await ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+      tab.session = SESSION
+      const next = ask(2, 'slackDownload', { account: tab.account, url: FILE_URL })
+      await until(() => handedOver('eligibility').length === 3)
+      await settled()
+      await tick(context, GAP_MAX_MS)
+
+      // Assert
+      assert.deepEqual(reply, {
+        type: 'reply',
+        id: 1,
+        error: `The Slack page in tab ${tab.id} refused the download: ${refusal}`,
+      })
+
+      assert.partialDeepStrictEqual(await next, { type: 'reply', id: 2, result: { byteLength: FORCED_FILE.length } })
+      assert.deepEqual(fetches, [NOW])
+    })
+
+    it(`should send nothing and leave no gap when the saved state comes to keep ${name} right before the fetch`, async (context) => {
+      // Arrange - the page loses its session between the check when the turn starts and the one right before the fetch
+      const tab = await startOnTab(context, 94 + index)
+      supplyBase64(context)
+      const { fetches } = mockFileWithoutCors(context)
+
+      browser.runInPage = (pageTab, command, run) => {
+        if (command.kind === 'eligibility' && handedOver('eligibility').length === 2) {
+          pageTab.session = session
+        }
+
+        return run()
+      }
+
+      // Act
+      const reply = await ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+      browser.runInPage = runAtOnce
+      tab.session = SESSION
+      const next = ask(2, 'slackDownload', { account: tab.account, url: FILE_URL })
+      await until(() => handedOver('eligibility').length === 4)
+      await settled()
+      await tick(context, GAP_MAX_MS)
+
+      // Assert
+      assert.deepEqual(reply, {
+        type: 'reply',
+        id: 1,
+        error: `The Slack page in tab ${tab.id} refused the download: ${refusal}`,
+      })
+
+      assert.partialDeepStrictEqual(await next, { type: 'reply', id: 2, result: { byteLength: FORCED_FILE.length } })
+      assert.deepEqual(fetches, [NOW])
+    })
+  }
 })
 
 describe('[extension] Slack dispatch - a download that fails', () => {

@@ -9,7 +9,8 @@ const PAGE = { tabId: 7, documentId: 'DOC-A' }
 const OTHER_PAGE = { tabId: 8, documentId: 'DOC-B' }
 const API_ORIGIN = 'https://example.slack.com'
 const MISHA_ID = 'a1b2c3d4-1794900001.200'
-const FILE_URL = 'https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/notes.txt'
+const UPLOAD_URL = 'https://files.slack.com/upload/v1/example-grant'
+const OTHER_UPLOAD_URL = 'https://files.slack.com/upload/v1/other-grant'
 // Made-up credentials and content, which must never reach what the observer keeps or reports.
 const TOKEN = 'xoxc-0000-made-up-token'
 const COOKIE = 'd=xoxd-0000-made-up-cookie; d-s=1794800000'
@@ -69,21 +70,22 @@ const mishaPost = (requestId: string, request: Partial<IStartedRequest> = {}): I
   })
 
 // What a command of Misha's tells the observer its request is known by: a Web API call's fresh request id, which only
-// its request carries, or a file's address, which the client may fetch too.
+// its request carries, or an upload's address, which the client may post to too.
 interface IMishaKey {
   readonly key: string
   readonly isKeyUnique: boolean
 }
 
 const MISHA_CALL: IMishaKey = { key: MISHA_ID, isKeyUnique: true }
-const MISHA_FILE: IMishaKey = { key: FILE_URL, isKeyUnique: false }
+const MISHA_UPLOAD: IMishaKey = { key: UPLOAD_URL, isKeyUnique: false }
 
-const fileGet = (requestId: string, url = FILE_URL): IStartedRequest => ({
+// An upload's bytes, posted to its upload URL; the check reads neither its query nor its body.
+const uploadPost = (requestId: string, url = UPLOAD_URL): IStartedRequest => ({
   requestId,
   ...PAGE,
   frameId: 0,
   initiator: SLACK_ORIGIN,
-  method: 'GET',
+  method: 'POST',
   url,
 })
 
@@ -299,7 +301,7 @@ describe('[service-worker] Slack client observer - transport check', () => {
     assert.deepEqual([beforeHeaders, observer.parity()], [[], [{ operation: 'chat.postMessage', state: 'matches' }]])
   })
 
-  it('should take nothing from a request that ended before its headers, or a download Slack did not answer', () => {
+  it('should take nothing from a request that ended before its headers, or an upload Slack did not answer', () => {
     // Arrange
     const { observer } = observe()
     const failed = observer.exclude(PAGE, MISHA_ID, true)
@@ -308,7 +310,7 @@ describe('[service-worker] Slack client observer - transport check', () => {
     failed(true)
 
     // Act
-    mishaSent(observer, fileGet('misha-2'), MISHA_FILE, false)
+    mishaSent(observer, uploadPost('misha-2'), MISHA_UPLOAD, false)
 
     // Assert
     assert.deepEqual(observer.parity(), [])
@@ -497,19 +499,19 @@ describe('[service-worker] Slack client observer - a difference that settles', (
     const { observer } = observe()
     sent(observer, clientPostWithout('client-1', '_x_csid'))
     mishaSent(observer, mishaPost('misha-1'), MISHA_CALL)
-    mishaSent(observer, fileGet('misha-2'), MISHA_FILE)
+    mishaSent(observer, uploadPost('misha-2'), MISHA_UPLOAD)
 
     // Act
-    sent(observer, fileGet('client-2', 'https://files.slack.com/files-pri/T0EXAMPLE1-F0OTHER001/other.png'))
-    const downloadSettled = observer.parity()
+    sent(observer, uploadPost('client-2', OTHER_UPLOAD_URL))
+    const uploadSettled = observer.parity()
     sent(observer, clientPost('client-3'))
 
     // Assert
-    assert.deepEqual(downloadSettled, [CSID_EXTRA, { operation: 'download', state: 'matches' }])
+    assert.deepEqual(uploadSettled, [CSID_EXTRA, { operation: 'upload', state: 'matches' }])
 
     assert.deepEqual(observer.parity(), [
       { operation: 'chat.postMessage', state: 'matches' },
-      { operation: 'download', state: 'matches' },
+      { operation: 'upload', state: 'matches' },
     ])
   })
 
@@ -552,75 +554,75 @@ describe('[service-worker] Slack client observer - a difference that settles', (
 })
 
 describe('[service-worker] Slack client observer - same-address collisions', () => {
-  it("should take no shape and no reference when the client fetched the file first while Misha's download ran", () => {
+  it("should take no shape and no reference when the client posted to the upload URL first while Misha's upload ran", () => {
     // Arrange
     const { observer } = observe()
-    const release = observer.exclude(PAGE, FILE_URL, false)
+    const release = observer.exclude(PAGE, UPLOAD_URL, false)
 
     // Act
-    sent(observer, fileGet('client-1'))
-    sent(observer, fileGet('misha-1'))
+    sent(observer, uploadPost('client-1'))
+    sent(observer, uploadPost('misha-1'))
     release(true)
     const afterCollision = observer.parity()
-    mishaSent(observer, fileGet('misha-2'), MISHA_FILE)
+    mishaSent(observer, uploadPost('misha-2'), MISHA_UPLOAD)
 
     // Assert
-    assert.deepEqual([afterCollision, observer.parity()], [[], [{ operation: 'download', state: 'unchecked' }]])
+    assert.deepEqual([afterCollision, observer.parity()], [[], [{ operation: 'upload', state: 'unchecked' }]])
   })
 
-  it("should take no shape when only the client fetched the file while Misha's download did not reach Slack", () => {
+  it("should take no shape when only the client posted to the upload URL while Misha's upload did not reach Slack", () => {
     // Arrange
     const { observer } = observe()
-    const release = observer.exclude(PAGE, FILE_URL, false)
+    const release = observer.exclude(PAGE, UPLOAD_URL, false)
 
     // Act
-    sent(observer, fileGet('client-1'))
+    sent(observer, uploadPost('client-1'))
     release(false)
-    mishaSent(observer, fileGet('misha-2'), MISHA_FILE)
+    mishaSent(observer, uploadPost('misha-2'), MISHA_UPLOAD)
 
     // Assert
-    assert.deepEqual(observer.parity(), [{ operation: 'download', state: 'unchecked' }])
+    assert.deepEqual(observer.parity(), [{ operation: 'upload', state: 'unchecked' }])
   })
 
-  it("should keep a download Misha's when Slack redirects it to an address that carries no key of Misha's", () => {
+  it("should keep an upload Misha's when Slack redirects it to an address that carries no key of Misha's", () => {
     // Arrange
     const { observer } = observe()
-    const release = observer.exclude(PAGE, FILE_URL, false)
-    sent(observer, fileGet('misha-1'))
+    const release = observer.exclude(PAGE, UPLOAD_URL, false)
+    sent(observer, uploadPost('misha-1'))
 
     // Act
-    sent(observer, fileGet('misha-1', `${FILE_URL}?origin_team=T0EXAMPLE1`))
+    sent(observer, uploadPost('misha-1', `${UPLOAD_URL}?origin_team=T0EXAMPLE1`))
     observer.requestEnded('misha-1')
     release(true)
 
     // Assert
-    assert.deepEqual(observer.parity(), [{ operation: 'download', state: 'unchecked' }])
+    assert.deepEqual(observer.parity(), [{ operation: 'upload', state: 'unchecked' }])
   })
 
   describe('a redirect whose events arrive after the command settled', () => {
-    const REDIRECTED_URL = `${FILE_URL}?origin_team=T0EXAMPLE1`
+    const REDIRECTED_URL = `${UPLOAD_URL}?origin_team=T0EXAMPLE1`
     const CLIENT_HEADERS = HEADERS.filter(({ name }) => name !== 'Accept-Language')
 
     const DIFFERS = [
       {
-        operation: 'download',
+        operation: 'upload',
         state: 'differs',
         differences: [{ part: 'header', name: 'accept-language', kind: 'extra' }],
       },
     ]
 
     it("should keep Misha's redirect Misha's when its first headers arrive after the command settled", () => {
-      // Arrange - the client's download differs from Misha's by one header
+      // Arrange - the client's upload differs from Misha's by one header
       const { observer } = observe()
-      sent(observer, fileGet('client-1'), CLIENT_HEADERS)
-      const release = observer.exclude(PAGE, FILE_URL, false)
-      observer.requestStarted(fileGet('misha-1'))
+      sent(observer, uploadPost('client-1'), CLIENT_HEADERS)
+      const release = observer.exclude(PAGE, UPLOAD_URL, false)
+      observer.requestStarted(uploadPost('misha-1'))
 
       // Act
       release(true)
       observer.headersSent({ requestId: 'misha-1', requestHeaders: HEADERS })
       const afterHeaders = observer.parity()
-      sent(observer, fileGet('misha-1', REDIRECTED_URL))
+      sent(observer, uploadPost('misha-1', REDIRECTED_URL))
       observer.requestEnded('misha-1')
 
       // Assert
@@ -630,52 +632,48 @@ describe('[service-worker] Slack client observer - same-address collisions', () 
     it("should keep Misha's redirect Misha's when only the redirect arrives after the command settled", () => {
       // Arrange
       const { observer } = observe()
-      sent(observer, fileGet('client-1'), CLIENT_HEADERS)
-      const release = observer.exclude(PAGE, FILE_URL, false)
-      sent(observer, fileGet('misha-1'))
+      sent(observer, uploadPost('client-1'), CLIENT_HEADERS)
+      const release = observer.exclude(PAGE, UPLOAD_URL, false)
+      sent(observer, uploadPost('misha-1'))
 
       // Act
       release(true)
-      sent(observer, fileGet('misha-1', REDIRECTED_URL))
+      sent(observer, uploadPost('misha-1', REDIRECTED_URL))
       observer.requestEnded('misha-1')
 
       // Assert
       assert.deepEqual(observer.parity(), DIFFERS)
     })
 
-    it("should still observe the client's own request for the same file once the command settled", () => {
+    it("should still observe the client's own request to the same upload URL once the command settled", () => {
       // Arrange
       const { observer } = observe()
-      sent(observer, fileGet('client-1'), CLIENT_HEADERS)
-      const release = observer.exclude(PAGE, FILE_URL, false)
-      sent(observer, fileGet('misha-1'))
+      sent(observer, uploadPost('client-1'), CLIENT_HEADERS)
+      const release = observer.exclude(PAGE, UPLOAD_URL, false)
+      sent(observer, uploadPost('misha-1'))
       release(true)
-      sent(observer, fileGet('misha-1', REDIRECTED_URL))
+      sent(observer, uploadPost('misha-1', REDIRECTED_URL))
       const afterRedirect = observer.parity()
 
       // Act
-      sent(observer, fileGet('client-2'))
+      sent(observer, uploadPost('client-2'))
 
       // Assert
-      assert.deepEqual([afterRedirect, observer.parity()], [DIFFERS, [{ operation: 'download', state: 'matches' }]])
+      assert.deepEqual([afterRedirect, observer.parity()], [DIFFERS, [{ operation: 'upload', state: 'matches' }]])
     })
   })
 
-  it("should compare a download with the client's by its headers, never by its address", () => {
+  it("should compare an upload with the client's by its headers, never by its address", () => {
     // Arrange
     const { observer } = observe()
-
-    sent(
-      observer,
-      fileGet('client-1', 'https://files.slack.com/files-pri/T0EXAMPLE1-F0OTHER001/other.png?t=xoxe-0000-made-up')
-    )
+    sent(observer, uploadPost('client-1', `${OTHER_UPLOAD_URL}?t=xoxe-0000-made-up`))
 
     // Act
-    mishaSent(observer, fileGet('misha-1'), MISHA_FILE)
+    mishaSent(observer, uploadPost('misha-1'), MISHA_UPLOAD)
 
     // Assert
     const parity = observer.parity()
-    assert.deepEqual(parity, [{ operation: 'download', state: 'matches' }])
+    assert.deepEqual(parity, [{ operation: 'upload', state: 'matches' }])
     assert.ok(!JSON.stringify(parity).includes('xoxe-'))
   })
 })
@@ -690,19 +688,19 @@ describe('[service-worker] Slack client observer - requests that send no headers
     it(`should take no shape and no reference when two requests carried the key and one sent no headers, ${order}`, () => {
       // Arrange
       const { observer } = observe()
-      const release = observer.exclude(PAGE, FILE_URL, false)
-      observer.requestStarted(fileGet(first))
-      observer.requestStarted(fileGet(second))
+      const release = observer.exclude(PAGE, UPLOAD_URL, false)
+      observer.requestStarted(uploadPost(first))
+      observer.requestStarted(uploadPost(second))
 
       // Act
       observer.headersSent({ requestId: 'misha-1', requestHeaders: HEADERS })
       observer.requestEnded('client-1')
       release(true)
       const afterCollision = observer.parity()
-      mishaSent(observer, fileGet('misha-2'), MISHA_FILE)
+      mishaSent(observer, uploadPost('misha-2'), MISHA_UPLOAD)
 
       // Assert
-      assert.deepEqual([afterCollision, observer.parity()], [[], [{ operation: 'download', state: 'unchecked' }]])
+      assert.deepEqual([afterCollision, observer.parity()], [[], [{ operation: 'upload', state: 'unchecked' }]])
     })
   }
 })

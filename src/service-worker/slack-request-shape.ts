@@ -8,18 +8,21 @@ import { apiMethodOf, formedValue, holdsSecret, REQUEST_ID_FIELD } from './borro
 
 // What the transport check reads from a request a Slack page sends, as Chrome's webRequest reports it: a safe
 // projection made inside the listener, before anything keeps it. Only the fields named here and in borrowed-query.ts
-// keep a value, each only in the form it must have; every other value (the token, the cookie, a call's arguments, a
-// file's address) is dropped where it is read. The query a call of Misha's borrows is not taken from these requests:
+// keep a value, each only in the form it must have; every other value (the token, the cookie, a call's arguments, an
+// upload's address) is dropped where it is read. The query a call of Misha's borrows is not taken from these requests:
 // the page's observer keeps it (client-query-keeper.ts).
 
-// Slack's private files and upload URLs (protocol slack.ts), where a request is known by its whole address.
+// Slack's upload URLs, on the origin of its private files (protocol slack.ts), where a request is known by its whole
+// address.
 const SLACK_FILES_ORIGIN = 'https://files.slack.com'
+
+const isUploadUrl = (url: URL): boolean => url.origin === SLACK_FILES_ORIGIN && url.pathname.startsWith('/upload/')
 
 // The transport check compares a request of Misha's with the client's request for the same operation by these rules,
 // beside the borrowed query fields (borrowed-query.ts):
 // - Excluded, neither name nor value: _x_id and _x_reason (the request's own id, and the action behind one call of the
 //   client, which Misha does not take), every body field but the client's own _x_ fields (the call's arguments, the
-//   token among them), and the query of a file's address (a download and an upload take their address from the call).
+//   token among them), and the query of an upload's address (an upload takes its address from Slack's answer).
 // - Compared by name only: every query field, since Misha's take their values from the page's own client, so a value
 //   could differ only between pages; every header and _x_ body field outside the value lists below (cookie and
 //   content-length among them); and a listed field whose value is not of its form.
@@ -98,20 +101,22 @@ export interface IRequestHeader {
   readonly value?: string
 }
 
-// What a request of Misha's is known by while it runs: a Web API call by the _x_id the service worker gave it, a
-// private file or an upload by its whole address. null for a request that has neither.
+// What a request of Misha's is known by while it runs: a Web API call by the _x_id the service worker gave it, an
+// upload by its whole address. null for a request that has neither.
 export const requestKeyOf = (url: URL): string | null => {
   if (apiMethodOf(url) !== null) {
     return url.searchParams.get(REQUEST_ID_FIELD)
   }
 
-  return url.origin === SLACK_FILES_ORIGIN ? url.href : null
+  return isUploadUrl(url) ? url.href : null
 }
 
 const isNameable = (name: string, form: RegExp): boolean => form.test(name) && !holdsSecret(name)
 
-// The operation of the transport a request performs: a Web API method the transport calls, a GET of a private file
-// (download) or a POST of an upload's bytes (upload). null for any other request.
+// The operation of the transport a request performs: a Web API method the transport calls, or a POST of an upload's
+// bytes (upload). null for any other request, a GET of a private file included: the service worker downloads files
+// itself (slack-download.ts), so no request of the page's is Misha's download, and the client's own downloads have
+// nothing to be compared with.
 export const operationOf = (method: string, url: URL): SlackOperation | null => {
   const apiMethod = apiMethodOf(url)
   if (apiMethod !== null) {
@@ -120,16 +125,7 @@ export const operationOf = (method: string, url: URL): SlackOperation | null => 
     return operation.success ? operation.data : null
   }
 
-  if (url.origin !== SLACK_FILES_ORIGIN) {
-    return null
-  }
-
-  const isUploadUrl = url.pathname.startsWith('/upload/')
-  if (isUploadUrl && method === 'POST') {
-    return 'upload'
-  }
-
-  return !isUploadUrl && method === 'GET' ? 'download' : null
+  return isUploadUrl(url) && method === 'POST' ? 'upload' : null
 }
 
 const queryFieldsOf = (url: URL): Fields =>
@@ -168,7 +164,7 @@ export const startedShapeOf = (method: string, url: URL, body: IRequestBody | un
     return null
   }
 
-  const isApiCall = operation !== 'download' && operation !== 'upload'
+  const isApiCall = operation !== 'upload'
 
   return {
     operation,

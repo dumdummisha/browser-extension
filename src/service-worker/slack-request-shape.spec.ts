@@ -16,7 +16,7 @@ const CLIENT_COUNTS =
   'https://example.slack.com/api/client.counts?_x_id=0f1e2d3c-1794900000.100&_x_gantry=true&_x_desktop_ia=4&_x_csid=example-csid&slack_route=T0EXAMPLE1&_x_version_ts=1794800000&_x_foreground=true&_x_frontend_build_type=next-0a1b2c3d&fp=7a&_x_num_retries=2'
 
 describe('[service-worker] Slack request shape - request keys', () => {
-  it('should know a Web API call by its request id, a private file or upload by its address, and nothing else', () => {
+  it("should know a Web API call by its request id, an upload by its address, and nothing else, a private file's included", () => {
     // Arrange
     const urls = [
       CLIENT_COUNTS,
@@ -32,7 +32,7 @@ describe('[service-worker] Slack request shape - request keys', () => {
     // Assert
     assert.deepEqual(keys, [
       '0f1e2d3c-1794900000.100',
-      'https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/notes.txt',
+      null,
       'https://files.slack.com/upload/v1/example-grant',
       null,
       null,
@@ -41,7 +41,7 @@ describe('[service-worker] Slack request shape - request keys', () => {
 })
 
 describe('[service-worker] Slack request shape - operations', () => {
-  it('should know the Web API methods the transport calls, both upload stages, downloads and upload bytes, and nothing else', () => {
+  it("should know the Web API methods the transport calls, both upload stages and upload bytes, and no private file's GET", () => {
     // Arrange
     const requests: readonly (readonly [string, string])[] = [
       ['POST', 'https://example.slack.com/api/chat.postMessage'],
@@ -64,7 +64,7 @@ describe('[service-worker] Slack request shape - operations', () => {
       'files.getUploadURLExternal',
       'files.completeUploadExternal',
       null,
-      'download',
+      null,
       'upload',
       null,
       null,
@@ -185,8 +185,8 @@ describe('[service-worker] Slack request shape - differences', () => {
   it('should count a value of another form as a different value, and two values that are not kept as the same', () => {
     // Arrange
     const shape = (headers: [string, string | null][]): IRequestShape => ({
-      operation: 'download',
-      method: 'GET',
+      operation: 'upload',
+      method: 'POST',
       query: null,
       body: null,
       headers: new Map(headers),
@@ -209,7 +209,7 @@ describe('[service-worker] Slack request shape - differences', () => {
 
     // Assert
     assert.deepEqual(parity, {
-      operation: 'download',
+      operation: 'upload',
       state: 'differs',
       differences: [{ part: 'header', name: 'user-agent', kind: 'value' }],
     })

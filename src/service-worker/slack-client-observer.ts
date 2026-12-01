@@ -40,8 +40,8 @@ interface ISentRequest {
 // request that carried its key in that page has ended.
 interface IExclusion extends ISlackPage {
   readonly key: string
-  // Whether only Misha's request can carry the key: a Web API call's fresh request id, unlike a file's address, which
-  // the client may fetch too.
+  // Whether only Misha's request can carry the key: a Web API call's fresh request id, unlike an upload's address,
+  // which the client may post to too.
   readonly isKeyUnique: boolean
   // Requests that carried the key, counted as they start: a second one makes the command's request ambiguous for good.
   starts: number

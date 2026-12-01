@@ -197,8 +197,8 @@ export const chunkCount = (byteLength: number): number => Math.ceil(byteLength /
 
 // The most decoded bytes one download may carry. The extension counts a file's body as it reads it and stops at the
 // first read that would pass this; the app refuses a file Slack states as larger before its download starts.
-// The number is the owner's decision of 2026-12-01: 250 MB, written in the binary units this file's other sizes use. A
-// 100-second screen recording, the longest the app's video reader takes, came to about that at the highest bitrate
+// The number is a resource bound chosen on 2026-12-01: 250 MB, written in the binary units this file's other sizes use.
+// A 100-second screen recording, the longest the app's video reader takes, came to about that at the highest bitrate
 // measured in recordings posted to Slack.
 export const FILE_DOWNLOAD_MAX_BYTES = 250 * 1024 * 1024
 

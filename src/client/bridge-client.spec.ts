@@ -372,18 +372,23 @@ describe('[client] Bridge client - abandoned calls', () => {
   })
 
   it('should reject a timed-out call and a call a part came for, though their cancel throws', async (context) => {
-    // Arrange - every cancel the connection is asked to send throws, after one attempt
+    // Arrange - every cancel the connection is asked to send throws, after one attempt; the clock is the test's from
+    // before the client exists, so it stands still while both requests go out and the part comes
     const socketPath = await tempSocketPath(context)
     const extension = await openRelay(context, socketPath, null)
     fromExtension(extension, EXTENSION_HELLO)
-    const { client } = createClient(context, socketPath, 300)
+    context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+    const timeoutMs = 300
+    const { client } = createClient(context, socketPath, timeoutMs)
     const { send } = RelayConnection.prototype
     const cancels: unknown[] = []
+    const connections = new Set<RelayConnection>()
 
     context.mock.method(
       RelayConnection.prototype,
       'send',
       function sendRefusingCancel(this: RelayConnection, message: ClientMessage) {
+        connections.add(this)
         if (message.type === 'cancel') {
           cancels.push(message)
           throw new Error('The socket refused the write')
@@ -394,7 +399,7 @@ describe('[client] Bridge client - abandoned calls', () => {
     )
 
     const late = client.tab('closeTab', { tabId: 4 })
-    const timedOut = assert.rejects(late, { message: 'The extension did not answer closeTab within 300ms' })
+    const timedOut = assert.rejects(late, { message: `The extension did not answer closeTab within ${timeoutMs}ms` })
     await extension.next()
     const parted = client.tab('closeTab', { tabId: 5 })
 
@@ -404,16 +409,25 @@ describe('[client] Bridge client - abandoned calls', () => {
 
     await extension.next()
 
-    // Act
+    // Act - the part rejects call 2 with the clock still, then the clock runs call 1 out
     fromExtension(extension, partOf(2, 0, counting(10)))
     await failed
+    const cancelsBeforeTimeout = [...cancels]
+    context.mock.timers.tick(timeoutMs)
     await timedOut
 
     // Assert
+    assert.deepEqual(cancelsBeforeTimeout, [{ type: 'cancel', id: 2 }])
+
     assert.deepEqual(cancels, [
       { type: 'cancel', id: 2 },
       { type: 'cancel', id: 1 },
     ])
+
+    assert.deepEqual(
+      [...connections].map(({ calls }) => calls.size),
+      [0]
+    )
   })
 
   it('should send nothing for a call whose signal aborted before it went out', async (context) => {

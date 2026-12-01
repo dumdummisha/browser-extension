@@ -7,11 +7,13 @@ import { chromeVersionProblem } from '../protocol/chrome-version.js'
 // for Testing 158, headless). So the worker compares the version the build compiled into it with the version in its
 // folder's manifest.json, and on a difference reloads the extension. With this extension's builds in the same browser,
 // a folder replaced while the browser was closed ran its new code about a third of a second after the next browser
-// start, after one reload. The check runs only when the worker starts, and the reconnect alarm (config.ts
-// RECONNECT_PERIOD_MINUTES) or an open native port keeps a running worker from stopping, so a folder replaced in a
-// running browser waits for a browser restart or the Reload button. Its reload record (reload-record.ts) keeps the last
-// folder version for which an automatic reload was attempted, so the same attempt is not repeated across starts. The
-// record commits before the reload, so an attempt that a crash interrupts is not retried: that needs the Reload button.
+// start, after one reload. The check runs only when the worker starts. An open native port keeps a running worker from
+// stopping, and so, most of the time, does the reconnect alarm (config.ts RECONNECT_PERIOD_MINUTES): with no host
+// connected the worker sometimes stopped at an alarm tick and the update then arrived by itself, sometimes not within
+// five minutes. So a folder replaced in a running browser can wait for a browser restart or the Reload button. Its
+// reload record (reload-record.ts) keeps the last folder version for which an automatic reload was attempted, so the
+// same attempt is not repeated across starts. The record commits before the reload, so an attempt that a crash
+// interrupts is not retried: that needs the Reload button.
 
 // How long the start's version check may take before the worker abandons it and opens the bridge without it. A
 // resource bound chosen between two limits: far above the check's measured time (under a tenth of a second from a stale

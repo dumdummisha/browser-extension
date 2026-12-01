@@ -4,6 +4,10 @@ Changes that matter to someone who runs or builds on Misha Browser. The format f
 
 ## Unreleased
 
+### Fixed
+
+- **Private Slack files that a Slack page may not read:** the service worker now fetches a file's download itself, with the browser's cookies, instead of the Slack page. Slack answers some files without the CORS headers a page's cross-origin read needs, so their downloads failed as "Slack could not be reached for the file". The download still runs only while a Slack tab is signed in as the account, at the same pace, and takes the bytes only from `https://files.slack.com`. Reload the extension; open Slack tabs need no reload.
+
 ### Upgrading
 
 - **Across a protocol revision, or from a build before versioned hellos:** run `pnpm run install-host` again and reload the extension, which restarts its native host. The extension, the native host and the client talk only when they speak the same protocol revision.

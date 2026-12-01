@@ -6,7 +6,7 @@ Changes that matter to someone who runs or builds on Misha Browser. The format f
 
 ### Changed
 
-- **Downloads are limited and stream in parts:** a private Slack file is limited to `FILE_DOWNLOAD_MAX_BYTES` decoded bytes; a larger body stops at the first read past the limit with the limit and the bytes received. The file comes as a stream acknowledged part by part when it asks for more, so a stream left unread pauses the download, and a cancel, a disconnect or the deadline stops the service worker's fetch. One deadline covers the whole download, its delivery included. A stream that errors after some parts has delivered a prefix, not a file. The extension no longer keeps downloaded files: `slackDownloadChunk` is gone. Every request that times out now sends a cancel.
+- **Downloads are limited and stream in parts:** a private Slack file is limited to `FILE_DOWNLOAD_MAX_BYTES` decoded bytes; a larger body stops at the first read past the limit with the limit and the bytes received. The file comes as a stream acknowledged part by part when it asks for more, so a stream left unread after a full part (at the stream's default high-water mark) pauses the download, while a file that fits in one short part can finish unread; a cancel, a disconnect or the deadline stops the service worker's fetch. One deadline covers the whole download, its delivery included. A stream that errors after some parts has delivered a prefix, not a file. The extension no longer keeps downloaded files: `slackDownloadChunk` is gone. Every sent request that times out now sends a cancel; a timeout while the connection's handshake is still pending has sent no request and cancels nothing.
 
 ### Fixed
 

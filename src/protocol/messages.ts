@@ -125,7 +125,8 @@ const ReplyResultSchema = z.strictObject({ type: z.literal('reply'), id: Request
 const ReplyErrorSchema = z.strictObject({ type: z.literal('reply'), id: RequestIdSchema, error: z.string() })
 // One part of a download's reply, numbered from 0: every part but the last carries FILE_CHUNK_BYTES, the last 1 to
 // that many, and an empty file has none. The extension sends a part only once the client acknowledged the one before,
-// and the request itself grants part 0; the terminal reply follows the last part's acknowledgement.
+// and the request itself grants part 0. A terminal success follows the last part's acknowledgement; an error or a
+// too-large refusal can end the request without it.
 const ReplyPartSchema = z.strictObject({
   type: z.literal('reply-part'),
   id: RequestIdSchema,

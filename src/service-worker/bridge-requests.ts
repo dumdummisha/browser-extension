@@ -11,7 +11,9 @@ export interface IAbandonment {
 }
 
 // How a handler streams its reply in parts (protocol messages.ts reply-part): send posts part index on the request's
-// own link at once, and throws when the link cannot take it; credit waits for the client's ack of that part, and rejects
+// own link at once and throws when posting fails. On a link that is no longer ready it posts nothing and says nothing;
+// a link stops being ready only when it closes or turns incompatible, which aborts the request, so its credit wait
+// ends. credit waits for the client's ack of that part, and rejects
 // with the signal's reason once it aborts. The request grants part 0, so each part but the first is sent only after
 // the previous one's credit. A part is sent and its credit installed with nothing asynchronous between them, so the ack
 // cannot come before its wait.

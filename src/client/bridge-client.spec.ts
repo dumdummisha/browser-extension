@@ -18,10 +18,11 @@ import {
 import { temporaryDirectory } from '../module/testing.js'
 import type { BridgeEvent } from '../protocol/events.js'
 import { createLineReader, encodeFrame, encodeLine } from '../protocol/framing.js'
-import { PROTOCOL_REVISION } from '../protocol/messages.js'
+import { type ClientMessage, PROTOCOL_REVISION } from '../protocol/messages.js'
 import { FILE_CHUNK_BYTES, FILE_DOWNLOAD_MAX_BYTES, FILE_DOWNLOAD_MAX_PARTS, slackEventKey } from '../protocol/slack.js'
 import type { BridgeStatus } from '../protocol/status.js'
 import { BridgeClient, BridgeIncompatibleError, FileTooLargeError, type IBridgeState } from './bridge-client.js'
+import { RelayConnection } from './relay-connection.js'
 
 const ACCOUNT = { teamId: 'T0EXAMPLE1', userId: 'U0EXAMPLE1' }
 // The request timeout of a client in these tests, well inside the test runner's timeout.
@@ -339,6 +340,51 @@ describe('[client] Bridge client - abandoned calls', () => {
     // Assert
     assert.deepEqual(cancel, { type: 'cancel', id: 1 })
     await rejected
+  })
+
+  it('should reject a timed-out call and a call a part came for, though their cancel throws', async (context) => {
+    // Arrange - every cancel the connection is asked to send throws, after one attempt
+    const socketPath = await tempSocketPath(context)
+    const extension = await openRelay(context, socketPath, null)
+    fromExtension(extension, EXTENSION_HELLO)
+    const { client } = createClient(context, socketPath, 300)
+    const { send } = RelayConnection.prototype
+    const cancels: unknown[] = []
+
+    context.mock.method(
+      RelayConnection.prototype,
+      'send',
+      function sendRefusingCancel(this: RelayConnection, message: ClientMessage) {
+        if (message.type === 'cancel') {
+          cancels.push(message)
+          throw new Error('The socket refused the write')
+        }
+
+        send.call(this, message)
+      }
+    )
+
+    const late = client.tab('closeTab', { tabId: 4 })
+    const timedOut = assert.rejects(late, { message: 'The extension did not answer closeTab within 300ms' })
+    await extension.next()
+    const parted = client.tab('closeTab', { tabId: 5 })
+
+    const failed = assert.rejects(parted, {
+      message: 'The extension sent a download part for closeTab, which downloads nothing',
+    })
+
+    await extension.next()
+
+    // Act
+    fromExtension(extension, partOf(2, 0, counting(10)))
+    await failed
+    await timedOut
+
+    // Assert
+    assert.deepEqual(cancels, [
+      { type: 'cancel', id: 2 },
+      { type: 'cancel', id: 1 },
+    ])
   })
 
   it('should send nothing for a call whose signal aborted before it went out', async (context) => {

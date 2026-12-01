@@ -255,12 +255,20 @@ export class DownloadStream {
     this.cancel()
   }
 
-  // A cancel goes only while the connection can carry it: a closed or incompatible one already failed the download.
+  // A cancel goes only while the connection can carry it: a closed or incompatible one already failed the download. It
+  // is tried once; one that cannot be sent leaves the extension to stop at the deadline, and the download's own outcome
+  // stands either way.
   private cancel(): void {
     const { connection, id } = this.download
 
-    if (connection.state === 'ready') {
+    if (connection.state !== 'ready') {
+      return
+    }
+
+    try {
       connection.send({ type: 'cancel', id })
+    } catch {
+      // The download settles all the same.
     }
   }
 

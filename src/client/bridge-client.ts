@@ -80,6 +80,16 @@ const unsendable = (method: BridgeMethod, signal: AbortSignal | undefined, deadl
   return null
 }
 
+// Tries the call's cancel once. One that cannot be sent leaves the extension to stop at the call's deadline; the call's
+// own outcome stands either way.
+const cancelOnce = (connection: RelayConnection, id: number): void => {
+  try {
+    connection.send({ type: 'cancel', id })
+  } catch {
+    // The call settles all the same.
+  }
+}
+
 export class BridgeClient {
   private connection: RelayConnection | null = null
   private handler: EventHandler | null = null
@@ -296,7 +306,7 @@ export class BridgeClient {
       // closed or incompatible one already failed the call.
       const cancel = (): void => {
         if (connection.state === 'ready') {
-          connection.send({ type: 'cancel', id })
+          cancelOnce(connection, id)
         }
       }
 
@@ -439,7 +449,7 @@ export class BridgeClient {
 
     connection.calls.delete(part.id)
     call.release()
-    connection.send({ type: 'cancel', id: part.id })
+    cancelOnce(connection, part.id)
     call.reject(new BridgeError(`The extension sent a download part for ${call.method}, which downloads nothing`))
   }
 

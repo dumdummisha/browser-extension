@@ -18,6 +18,7 @@ const TIMEOUT_MS = 5000
 
 interface IFakeConnection extends DownloadConnection {
   state: ConnectionState
+  isCancelThrowing: boolean
   readonly sent: ClientMessage[]
 }
 
@@ -30,14 +31,20 @@ interface IDownload {
 const fakeConnection = (): IFakeConnection => {
   const sent: ClientMessage[] = []
 
-  return {
+  const connection: IFakeConnection = {
     state: 'ready',
+    isCancelThrowing: false,
     sent,
     calls: new Map(),
     send: (message) => {
       sent.push(message)
+      if (message.type === 'cancel' && connection.isCancelThrowing) {
+        throw new Error('The socket refused the write')
+      }
     },
   }
+
+  return connection
 }
 
 // The tests whose clock is already the test's own.
@@ -491,6 +498,45 @@ describe('[client] Download stream - failures', () => {
     })
 
     assert.deepEqual(download.connection.sent, [ack(0)])
+  })
+
+  it('should settle once whatever a cancel that throws, before and after the stream was handed out', async (context) => {
+    // Arrange
+    const before = begin(context)
+    const after = begin(context)
+    sendPart(after, 0, counting(FILE_CHUNK_BYTES))
+    const stream = await after.handedOut
+    const closed = errorOf(stream)
+    before.connection.isCancelThrowing = true
+    after.connection.isCancelThrowing = true
+    const timedOut = { message: `The extension did not answer slackDownload within ${TIMEOUT_MS}ms` }
+    const rejected = assert.rejects(before.handedOut, timedOut)
+
+    // Act
+    context.mock.timers.tick(TIMEOUT_MS)
+
+    // Assert
+    await rejected
+    const error = await closed
+    assert.ok(error instanceof BridgeError)
+    assert.equal(error.message, timedOut.message)
+    assert.deepEqual([before.connection.sent, after.connection.sent], [[CANCEL], [CANCEL]])
+    assert.deepEqual([before.connection.calls.size, after.connection.calls.size], [0, 0])
+  })
+
+  it('should end a stream its consumer destroys though the cancel throws', async (context) => {
+    // Arrange
+    const download = begin(context)
+    sendPart(download, 0, counting(FILE_CHUNK_BYTES))
+    const stream = await download.handedOut
+    download.connection.isCancelThrowing = true
+
+    // Act
+    stream.destroy()
+
+    // Assert
+    assert.equal(await errorOf(stream), null)
+    assert.deepEqual([download.connection.sent, download.connection.calls.size], [[CANCEL], 0])
   })
 
   it('should send no cancel on a connection that can no longer carry it', async (context) => {

@@ -4,10 +4,12 @@ import {
   answerRequest,
   type BridgeRequest,
   type IAbandonment,
+  type IPartChannel,
+  PartCredit,
   type RequestHandler,
   throwIfAbandoned,
 } from './bridge-requests.js'
-import { EARLIER, LATER } from './testing.js'
+import { EARLIER, LATER, settled } from './testing.js'
 
 const request = (id: number, method: string): BridgeRequest => ({
   type: 'request',
@@ -18,6 +20,29 @@ const request = (id: number, method: string): BridgeRequest => ({
 })
 
 const { signal } = new AbortController()
+
+// A request's part channel that no test here sends on.
+const PARTS: IPartChannel = {
+  send: () => assert.fail('A part was sent'),
+  credit: () => Promise.reject(new Error('No credit is waited for here')),
+}
+
+// Whether the promise settled once everything that could move on did.
+const isSettled = async (promise: Promise<unknown>): Promise<boolean> => {
+  let hasSettled = false
+  promise.then(
+    () => {
+      hasSettled = true
+    },
+    () => {
+      hasSettled = true
+    }
+  )
+
+  await settled()
+
+  return hasSettled
+}
 
 describe('[service-worker] Bridge requests - answers', () => {
   it('should answer a failing tab command with its error and still answer the Slack call after it', async () => {
@@ -32,9 +57,9 @@ describe('[service-worker] Bridge requests - answers', () => {
 
     // Act
     const replies = await Promise.all([
-      answerRequest(handlers, request(1, 'locate'), signal),
-      answerRequest(handlers, request(2, 'settle'), signal),
-      answerRequest(handlers, request(3, 'slackCall'), signal),
+      answerRequest(handlers, request(1, 'locate'), signal, PARTS),
+      answerRequest(handlers, request(2, 'settle'), signal, PARTS),
+      answerRequest(handlers, request(3, 'slackCall'), signal, PARTS),
     ])
 
     // Assert
@@ -51,8 +76,8 @@ describe('[service-worker] Bridge requests - answers', () => {
 
     // Act
     const replies = await Promise.all([
-      answerRequest(handlers, request(1, 'reload'), signal),
-      answerRequest(handlers, request(2, 'toString'), signal),
+      answerRequest(handlers, request(1, 'reload'), signal, PARTS),
+      answerRequest(handlers, request(2, 'toString'), signal, PARTS),
     ])
 
     // Assert
@@ -70,15 +95,16 @@ describe('[service-worker] Bridge requests - callers that gave up', () => {
     const seen: IAbandonment[] = []
 
     const handlers: Record<string, RequestHandler> = {
-      slackCall: (_params, abandonment) => {
+      slackCall: (_params, abandonment, parts) => {
         seen.push(abandonment)
+        assert.equal(parts, PARTS)
 
         return { ok: true }
       },
     }
 
     // Act
-    await answerRequest(handlers, request(1, 'slackCall'), controller.signal)
+    await answerRequest(handlers, request(1, 'slackCall'), controller.signal, PARTS)
     controller.abort()
 
     // Assert
@@ -112,5 +138,102 @@ describe('[service-worker] Bridge requests - callers that gave up', () => {
 
     // Assert
     assert.deepEqual(stopped, [true, true, false])
+  })
+})
+
+describe('[service-worker] Bridge requests - part credit', () => {
+  it('should grant a wait only on the ack of its own index, and nothing on a stale, wrong or repeated ack', async () => {
+    // Arrange
+    const credit = new PartCredit()
+    const first = credit.wait(0, signal)
+    credit.grant(1)
+    const isFirstEarly = await isSettled(first)
+    credit.grant(0)
+    await first
+
+    // Act - the repeated and the stale ack come after the next wait is installed
+    const second = credit.wait(1, signal)
+    credit.grant(0)
+    credit.grant(2)
+    const isSecondEarly = await isSettled(second)
+    credit.grant(1)
+    credit.grant(1)
+
+    // Assert
+    assert.deepEqual([isFirstEarly, isSecondEarly, await isSettled(second)], [false, false, true])
+  })
+
+  it('should refuse at once a wait whose signal already aborted, with its reason, installing nothing', async (context) => {
+    // Arrange
+    const credit = new PartCredit()
+    const controller = new AbortController()
+    controller.abort('the deadline passed')
+    const added = context.mock.method(controller.signal, 'addEventListener')
+
+    // Act
+    const refused = credit.wait(0, controller.signal)
+
+    // Assert
+    await assert.rejects(refused, (reason) => reason === 'the deadline passed')
+    assert.equal(added.mock.callCount(), 0)
+    const next = credit.wait(0, signal)
+    credit.grant(0)
+    await next
+  })
+
+  it('should remove its abort listener once the ack granted the wait, so a later abort reaches nothing', async (context) => {
+    // Arrange
+    const credit = new PartCredit()
+    const controller = new AbortController()
+    const added = context.mock.method(controller.signal, 'addEventListener')
+    const removed = context.mock.method(controller.signal, 'removeEventListener')
+    const granted = credit.wait(0, controller.signal)
+
+    // Act
+    credit.grant(0)
+    await granted
+    controller.abort('the caller gave up')
+
+    // Assert
+    const [onAbort] = added.mock.calls.map(({ arguments: [type, listener] }) => [type, listener])
+    assert.deepEqual(
+      removed.mock.calls.map(({ arguments: [type, listener] }) => [type, listener]),
+      [onAbort]
+    )
+
+    const next = credit.wait(1, signal)
+    credit.grant(1)
+    await next
+  })
+
+  it('should reject a wait with the reason its signal aborts with, and free the slot for the next wait', async () => {
+    // Arrange
+    const credit = new PartCredit()
+    const controller = new AbortController()
+    const waiting = credit.wait(0, controller.signal)
+
+    // Act
+    controller.abort('the deadline passed')
+
+    // Assert
+    await assert.rejects(waiting, (reason) => reason === 'the deadline passed')
+    credit.grant(0)
+    const next = credit.wait(1, signal)
+    credit.grant(1)
+    await next
+  })
+
+  it('should refuse a second wait while one is installed, leaving the first in place', async () => {
+    // Arrange
+    const credit = new PartCredit()
+    const first = credit.wait(0, signal)
+
+    // Act
+    const second = credit.wait(1, signal)
+
+    // Assert
+    await assert.rejects(second, { message: 'Part 1 waited for credit while part 0 still did' })
+    credit.grant(0)
+    await first
   })
 })

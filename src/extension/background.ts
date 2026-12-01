@@ -22,7 +22,7 @@ import {
 } from '../protocol/slack.js'
 import type { BridgeStatus } from '../protocol/status.js'
 import { borrowedQueryString, freshRequestId } from '../service-worker/borrowed-query.js'
-import { answerRequest, type IAbandonment } from '../service-worker/bridge-requests.js'
+import { answerRequest, type IAbandonment, type IPartChannel, PartCredit } from '../service-worker/bridge-requests.js'
 import { Forwarder } from '../service-worker/forwarder.js'
 import { HostHandshake } from '../service-worker/host-handshake.js'
 import {
@@ -77,7 +77,8 @@ z.config({ jitless: true })
 type Handlers = {
   [TMethod in SlackBridgeMethod]: (
     params: unknown,
-    abandonment: IAbandonment
+    abandonment: IAbandonment,
+    parts: IPartChannel
   ) => SlackBridgeResult<TMethod> | Promise<SlackBridgeResult<TMethod>>
 }
 
@@ -95,6 +96,12 @@ interface INativeLink {
 // The link a listener attached on, whose events and status the forwarder and the status pushes send; null while no
 // listener is attached on a ready link.
 let listenerLink: INativeLink | null = null
+
+// A request of a link while it runs: the controller a cancel from the relay aborts, and the credit its part acks grant.
+interface IRunningRequest {
+  readonly controller: AbortController
+  readonly credit: PartCredit
+}
 
 const isReady = (link: INativeLink): boolean => link.handshake.state === 'ready'
 
@@ -815,15 +822,22 @@ const admitFrame = async (
   }
 }
 
-// A reply goes back only on the link its request came on, while its leg is ready. A newer port belongs to a new relay, which numbers its requests from 1 again, so a reply sent there could reach a caller that never
-// asked. Each request of the port runs with a controller in running, which a cancel from the relay aborts.
-const onHostFrame = (link: INativeLink, running: Map<number, AbortController>, frame: HostFrame): void => {
+// A reply and its parts go back only on the link its request came on, while its leg is ready. A newer port belongs to a
+// new relay, which numbers its requests from 1 again, so a reply sent there could reach a caller that never asked. Each
+// request of the port runs in running, whose controller a cancel from the relay aborts and whose credit an ack of the
+// request's part grants on this link only.
+const onHostFrame = (link: INativeLink, running: Map<number, IRunningRequest>, frame: HostFrame): void => {
   switch (frame.type) {
     case 'request': {
-      const controller = new AbortController()
-      running.set(frame.id, controller)
+      const request: IRunningRequest = { controller: new AbortController(), credit: new PartCredit() }
+      running.set(frame.id, request)
 
-      void answerRequest(handlers, frame, controller.signal).then((reply) => {
+      const parts: IPartChannel = {
+        send: (index, bytes) => postOn(link, { type: 'reply-part', id: frame.id, index, data: bytes.toBase64() }),
+        credit: (index, signal) => request.credit.wait(index, signal),
+      }
+
+      void answerRequest(handlers, frame, request.controller.signal, parts).then((reply) => {
         running.delete(frame.id)
         postOn(link, reply)
       })
@@ -831,7 +845,10 @@ const onHostFrame = (link: INativeLink, running: Map<number, AbortController>, f
       return
     }
     case 'cancel':
-      running.get(frame.id)?.abort()
+      running.get(frame.id)?.controller.abort()
+      return
+    case 'part-ack':
+      running.get(frame.id)?.credit.grant(frame.index)
       return
     case 'ack':
       // Redelivery stops once the event is no longer pending: a held one at once, a stored one once its deletion
@@ -849,8 +866,8 @@ const onHostFrame = (link: INativeLink, running: Map<number, AbortController>, f
 }
 
 // The requests of a link whose callers can no longer take a reply are aborted, and a listener attached on it is gone.
-const stopPortTraffic = (link: INativeLink, running: Map<number, AbortController>): void => {
-  for (const controller of running.values()) {
+const stopPortTraffic = (link: INativeLink, running: Map<number, IRunningRequest>): void => {
+  for (const { controller } of running.values()) {
     controller.abort()
   }
 
@@ -879,7 +896,7 @@ const connect = (): void => {
   }
 
   const opened = chrome.runtime.connectNative(NATIVE_HOST_NAME)
-  const running = new Map<number, AbortController>()
+  const running = new Map<number, IRunningRequest>()
 
   const link: INativeLink = {
     port: opened,

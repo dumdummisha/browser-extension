@@ -3,7 +3,13 @@ import { describe, it } from 'node:test'
 import { IDBFactory } from 'fake-indexeddb'
 import { folderVersionDecision } from './folder-version.js'
 import { decideInRecord, openReloadRecord } from './reload-record.js'
-import { seedReloadRecord, storedReloadRecord, stalledOpenFactory } from './testing.js'
+import {
+  controlledRecordFactory,
+  seedReloadRecord,
+  settled,
+  stalledOpenFactory,
+  storedReloadRecord,
+} from './testing.js'
 
 const COMPILED = '0.2.0'
 const FOLDER = { kind: 'read', version: '0.3.0' } as const
@@ -79,6 +85,44 @@ describe('[service-worker] Reload record - claim', () => {
     await assert.rejects(decideInRecord(database, decideFolder, check.signal), { message: 'The check was abandoned' })
     database.close()
     assert.equal(await storedReloadRecord(factory), null)
+  })
+})
+
+describe('[service-worker] Reload record - cancellation', () => {
+  it('should abort a claim whose read is pending once, and reject with the abandonment', async () => {
+    // Arrange
+    const record = controlledRecordFactory(new IDBFactory())
+    const database = await openReloadRecord(record.factory, unaborted())
+    const check = new AbortController()
+    const claim = decideInRecord(database, decideFolder, check.signal)
+    await settled()
+
+    // Act
+    check.abort(new Error('The check was abandoned'))
+
+    // Assert
+    await assert.rejects(claim, { message: 'The check was abandoned' })
+    assert.deepEqual([record.stage(), record.aborts()], ['finished', 1])
+  })
+
+  it('should reject with the abandonment when the commit under way completes after it', async () => {
+    // Arrange - the claim read no record, decided to reload and is committing
+    const record = controlledRecordFactory(new IDBFactory())
+    const database = await openReloadRecord(record.factory, unaborted())
+    const check = new AbortController()
+    const claim = decideInRecord(database, decideFolder, check.signal)
+    await settled()
+    record.answerRead()
+    await settled()
+    assert.equal(record.stage(), 'committing')
+
+    // Act - IndexedDB refuses the abort, then the commit completes
+    check.abort(new Error('The check was abandoned'))
+    record.commit()
+
+    // Assert
+    await assert.rejects(claim, { message: 'The check was abandoned' })
+    assert.equal(record.aborts(), 1)
   })
 })
 

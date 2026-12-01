@@ -9,18 +9,21 @@ import { openPendingQueue, PendingQueueWriter } from './pending-queue-writer.js'
 import {
   BUILT_MANIFEST,
   chromeEvent,
+  controlledRecordFactory,
   countedOpenFactory,
   emit,
   fakeFolder,
   fakeWebRequest,
   HOST_HELLO,
   type IChromeEvent,
+  type IControlledRecord,
   type IFakeFolder,
   type IStalledOpen,
   seedReloadRecord,
   settled,
   stalledOpenFactory,
   storedReloadRecord,
+  unhandledFailures,
   unhandledRejection,
 } from './testing.js'
 
@@ -60,6 +63,11 @@ const EXTENSION_HELLO = {
 // The built manifest with another version, as in a folder an update replaced while the worker was stored.
 const OTHER_VERSION = '99.0.0'
 const OTHER_MANIFEST = JSON.stringify({ ...JSON.parse(BUILT_MANIFEST), version: OTHER_VERSION })
+
+// What the worker reports when its version check runs past the bound.
+const CHECK_TIMED_OUT = `The service worker's version check did not finish within ${FOLDER_CHECK_TIMEOUT_MS} ms, so it went on without it`
+
+const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure))
 
 let workers = 0
 
@@ -374,6 +382,63 @@ describe('[service-worker] Native link - version check at start', () => {
     assert.deepEqual([state.folder.reloads(), watched.stalled?.closes()], [0, 1])
     assert.ok(failure instanceof Error)
     assert.match(failure.message, /^Opening the reload record is blocked/u)
+  })
+
+  it('should abandon a claim whose record read is pending at the bound, open its native port and report only the timeout', async (context) => {
+    // Arrange - the claim's read of the record never answers
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    const failures = unhandledFailures(context)
+    const watched: { record?: IControlledRecord } = {}
+    const state = await loadWorker(context, fakeFolder(OTHER_MANIFEST), {
+      opened: (factory) => {
+        watched.record = controlledRecordFactory(factory)
+
+        return watched.record.factory
+      },
+    })
+    await until(() => watched.record?.stage() === 'reading', 'The worker never read its reload record')
+
+    // Act
+    context.mock.timers.tick(FOLDER_CHECK_TIMEOUT_MS)
+    await until(() => state.ports.length > 0, 'The worker opened no native port')
+    await until(() => watched.record?.closes() === 1, 'The worker never closed its reload record')
+    await settled()
+    await settled()
+    await settled()
+
+    // Assert - one abort, no reload, and the timeout is the only failure that escaped
+    assert.deepEqual(
+      [state.folder.reloads(), watched.record?.aborts(), failures.map(messageOf)],
+      [0, 1, [CHECK_TIMED_OUT]]
+    )
+  })
+
+  it('should abandon a claim whose commit completes after the bound, open its native port and report only the timeout', async (context) => {
+    // Arrange - the claim read no record, decided to reload and is committing
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    const failures = unhandledFailures(context)
+    const watched: { record?: IControlledRecord } = {}
+    const state = await loadWorker(context, fakeFolder(OTHER_MANIFEST), {
+      opened: (factory) => {
+        watched.record = controlledRecordFactory(factory)
+
+        return watched.record.factory
+      },
+    })
+    await until(() => watched.record?.stage() === 'reading', 'The worker never read its reload record')
+    watched.record?.answerRead()
+    await until(() => watched.record?.stage() === 'committing', 'The worker never recorded the folder version')
+
+    // Act - the bound passes while the commit is pending, then the commit completes
+    context.mock.timers.tick(FOLDER_CHECK_TIMEOUT_MS)
+    await until(() => state.ports.length > 0, 'The worker opened no native port')
+    watched.record?.commit()
+    await until(() => watched.record?.closes() === 1, 'The worker never closed its reload record')
+    await settled()
+    await settled()
+
+    // Assert - the late commit reloads nothing, and the timeout is the only failure that escaped
+    assert.deepEqual([state.folder.reloads(), failures.map(messageOf)], [0, [CHECK_TIMED_OUT]])
   })
 })
 

@@ -167,6 +167,125 @@ export const countedOpenFactory = (inner: IDBFactory): { factory: IDBFactory; op
   return { factory, opens: () => opens }
 }
 
+// An IndexedDB that opens every database in inner, except the reload record's, which opens at once to a database whose
+// one transaction the test controls, as a claim (reload-record.ts decideInRecord) uses it: the record's read waits for
+// answerRead, a put leaves the transaction committing until commit, and abort follows IndexedDB. An abort while a
+// request is pending finishes the transaction at once, fails the request, then aborts the transaction, each in a later
+// task; an abort of a transaction that is committing or finished throws InvalidStateError.
+export interface IControlledRecord {
+  readonly factory: IDBFactory
+  readonly stage: () => 'none' | 'reading' | 'committing' | 'finished'
+  readonly answerRead: () => void
+  readonly commit: () => void
+  readonly aborts: () => number
+  readonly closes: () => number
+}
+
+type Handler = ((event?: { preventDefault: () => void }) => void) | null
+
+export const controlledRecordFactory = (inner: IDBFactory): IControlledRecord => {
+  const counts = { aborts: 0, closes: 0 }
+  const state: { stage: 'none' | 'reading' | 'committing' | 'finished' } = { stage: 'none' }
+  const read: { onsuccess: Handler; onerror: Handler; result: unknown; error: unknown } = {
+    onsuccess: null,
+    onerror: null,
+    result: undefined,
+    error: null,
+  }
+  const transaction: { oncomplete: Handler; onabort: Handler; error: unknown; [key: string]: unknown } = {
+    oncomplete: null,
+    onabort: null,
+    error: null,
+    objectStore: () => ({
+      get: () => {
+        state.stage = 'reading'
+
+        return read
+      },
+      put: () => {
+        state.stage = 'committing'
+      },
+    }),
+    abort: () => {
+      counts.aborts += 1
+      if (state.stage === 'committing' || state.stage === 'finished') {
+        throw new DOMException('The transaction is committing or finished', 'InvalidStateError')
+      }
+
+      state.stage = 'finished'
+      const aborted = new DOMException('The transaction was aborted', 'AbortError')
+      setImmediate(() => {
+        read.error = aborted
+        read.onerror?.({ preventDefault: () => undefined })
+        setImmediate(() => {
+          transaction.error = aborted
+          transaction.onabort?.()
+        })
+      })
+    },
+  }
+  const database = {
+    transaction: () => transaction,
+    close: () => {
+      counts.closes += 1
+    },
+  }
+
+  const factory = {
+    open: (name: string, version?: number) => {
+      if (name !== RELOAD_RECORD_DATABASE) {
+        return inner.open(name, version)
+      }
+
+      const opening: { result: unknown; onsuccess: Handler } = { result: database, onsuccess: null }
+      setImmediate(() => opening.onsuccess?.())
+
+      return opening
+    },
+  } as unknown as IDBFactory
+
+  return {
+    factory,
+    stage: () => state.stage,
+    answerRead: () => read.onsuccess?.(),
+    commit: () => {
+      state.stage = 'finished'
+      transaction.oncomplete?.()
+    },
+    aborts: () => counts.aborts,
+    closes: () => counts.closes,
+  }
+}
+
+// Takes the test runner's unhandled rejection and uncaught exception listeners off for the test, and collects every
+// failure no handler took, in order, so a test can assert that nothing beyond what it expects escaped.
+export const unhandledFailures = (context: TestContext): unknown[] => {
+  const failures: unknown[] = []
+  const collect = (failure: unknown): void => {
+    failures.push(failure)
+  }
+  const rejections = process.listeners('unhandledRejection')
+  const exceptions = process.listeners('uncaughtException')
+  process.removeAllListeners('unhandledRejection')
+  process.removeAllListeners('uncaughtException')
+  process.on('unhandledRejection', collect)
+  process.on('uncaughtException', collect)
+
+  context.after(() => {
+    process.removeAllListeners('unhandledRejection')
+    process.removeAllListeners('uncaughtException')
+    for (const listener of rejections) {
+      process.on('unhandledRejection', listener)
+    }
+
+    for (const listener of exceptions) {
+      process.on('uncaughtException', listener)
+    }
+  })
+
+  return failures
+}
+
 // Takes the test runner's unhandled rejection listeners off for the test, and answers the first rejection no handler
 // took: the worker throws what Chrome should list with the extension's errors that way, such as the tabs whose relay
 // could not be attached at its start.

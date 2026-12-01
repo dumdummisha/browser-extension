@@ -81,7 +81,9 @@ const read = <TResult>(operation: IDBRequest<TResult>): Promise<TResult> =>
 
 // Asks decide about the last attempted folder version (null when none was) and records the version a reload decision
 // names, in one readwrite transaction. It resolves with the decision once the transaction committed; a stored record
-// Chrome's version rule refuses, or an abort of signal, aborts the transaction and rejects.
+// Chrome's version rule refuses aborts the transaction and rejects with that error. An abort of signal aborts the
+// transaction once and rejects with the signal's reason, also when the commit was already under way and completes; it
+// always waits for the transaction to finish, so nothing of it is left to fail unseen.
 export const decideInRecord = async (
   database: IDBDatabase,
   decide: (reloadedFor: string | null) => FolderVersionDecision,
@@ -89,7 +91,7 @@ export const decideInRecord = async (
 ): Promise<FolderVersionDecision> => {
   signal.throwIfAborted()
   const transaction = database.transaction(RELOAD_RECORD_STORE, 'readwrite', { durability: 'strict' })
-  const state = { isFinished: false }
+  const state = { isFinished: false, isAbortRequested: false }
 
   const completion = new Promise<void>((resolve, reject) => {
     transaction.oncomplete = () => {
@@ -103,13 +105,25 @@ export const decideInRecord = async (
     }
   })
 
-  const onAbort = (): void => {
-    if (!state.isFinished) {
+  // IndexedDB refuses to abort a transaction that is committing or finished with InvalidStateError: such a transaction
+  // ends by itself, and its completion says how.
+  const abortOnce = (): void => {
+    if (state.isFinished || state.isAbortRequested) {
+      return
+    }
+
+    state.isAbortRequested = true
+
+    try {
       transaction.abort()
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'InvalidStateError')) {
+        throw error
+      }
     }
   }
 
-  signal.addEventListener('abort', onAbort, { once: true })
+  signal.addEventListener('abort', abortOnce, { once: true })
 
   try {
     const store = transaction.objectStore(RELOAD_RECORD_STORE)
@@ -121,14 +135,15 @@ export const decideInRecord = async (
     }
 
     await completion
+    signal.throwIfAborted()
 
     return decision
   } catch (error) {
-    onAbort()
+    abortOnce()
     // The claim's own error, or the abandonment, says why; the abort that follows adds nothing.
     await completion.catch(() => undefined)
     throw signal.aborted ? signal.reason : error
   } finally {
-    signal.removeEventListener('abort', onAbort)
+    signal.removeEventListener('abort', abortOnce)
   }
 }

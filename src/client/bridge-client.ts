@@ -105,7 +105,14 @@ export class BridgeClient {
   private nextId = 1
   private isClosed = false
 
-  constructor(private readonly options: IBridgeClientOptions) {}
+  // A timeout that is not a finite number would make every deadline the client sets one that never comes.
+  constructor(private readonly options: IBridgeClientOptions) {
+    if (!Number.isFinite(options.requestTimeoutMs)) {
+      throw new RangeError(
+        `The bridge client's requestTimeoutMs must be a finite number of milliseconds, not ${options.requestTimeoutMs}`
+      )
+    }
+  }
 
   // Starts taking events. The client connects in the background and keeps connecting while the relay is away; the
   // status stream says when it is connected. Each connection's handshake is waited for within the client's request

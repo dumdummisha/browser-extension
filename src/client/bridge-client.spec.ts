@@ -108,6 +108,32 @@ const startClient = async (
   return { ...createClient(context, socketPath, REQUEST_TIMEOUT_MS), extension }
 }
 
+describe('[client] Bridge client - configuration', () => {
+  for (const requestTimeoutMs of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    it(`should refuse a request timeout of ${requestTimeoutMs}, before any connection or timer`, async (context) => {
+      // Arrange
+      const socketPath = await tempSocketPath(context)
+      const connections = { count: 0 }
+
+      await listenOn(context, socketPath, {}, () => {
+        connections.count += 1
+      })
+
+      // Act + Assert
+      assert.throws(
+        () => new BridgeClient({ socketPath, requestTimeoutMs, reconnectDelayMs: 50, onHandlerError: () => undefined }),
+        {
+          name: 'RangeError',
+          message: `The bridge client's requestTimeoutMs must be a finite number of milliseconds, not ${requestTimeoutMs}`,
+        }
+      )
+
+      await drained()
+      assert.equal(connections.count, 0)
+    })
+  }
+})
+
 describe('[client] Bridge client - events', () => {
   it('should acknowledge an event only once its handler resolves', async (context) => {
     // Arrange

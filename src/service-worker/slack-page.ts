@@ -19,7 +19,6 @@ export type SlackPageCommand =
       readonly queries: Readonly<Record<string, string>>
       readonly deadline: number
     }
-  | { readonly kind: 'download'; readonly account: SlackAccount; readonly url: string; readonly deadline: number }
   | {
       readonly kind: 'upload'
       readonly account: SlackAccount
@@ -40,10 +39,6 @@ export type SlackPageCommand =
 // - deadline-passed: the caller's deadline passed before the request went out, so nothing was sent
 // - api-unreachable, api-refused, api-no-answer: a Web API call got no response, an HTTP status other than 2xx, or no
 //   JSON object with a boolean ok
-// - file-unreachable, file-refused, file-bytes-lost: a private file gave the page no response (none came, or the
-//   browser kept it from the page, as it does a cross-origin response that does not allow the page's origin), a status
-//   other than 2xx, or its bytes did not arrive. A rejected fetch gives the page no reason, so the page cannot tell
-//   which network or browser-policy failure kept the response.
 // - upload-unreachable: the upload URL got no response, or answered a redirect, which is refused
 // - uncaught: any other error
 const SLACK_PAGE_FAILURES = [
@@ -56,9 +51,6 @@ const SLACK_PAGE_FAILURES = [
   'api-unreachable',
   'api-refused',
   'api-no-answer',
-  'file-unreachable',
-  'file-refused',
-  'file-bytes-lost',
   'upload-unreachable',
   'uncaught',
 ] as const
@@ -68,23 +60,10 @@ export type SlackPageFailure = (typeof SLACK_PAGE_FAILURES)[number]
 // The HTTP status of a response that was not 2xx: a number, never text.
 const HttpStatusSchema = z.number().int().min(100).max(599)
 
-// Where a response came from, as a URL's scheme and host (with its port, if any): never its path or query, which can
-// carry a signature. Checked by parsing: the text must be exactly the scheme and host the URL parser serializes, with a
-// host, so no userinfo, path, query, fragment or malformed host passes.
-const isSchemeAndHost = (text: string): boolean => {
-  const parsed = URL.parse(text)
-
-  return parsed !== null && parsed.host !== '' && text === `${parsed.protocol}//${parsed.host}`
-}
-
-const ResponseHostSchema = z.string().refine(isSchemeAndHost)
-
 // What a command answers, checked when it comes back, since the page's own scripts run in the same world. A command
 // that did not complete answers failed with its code, and with the HTTP status of the refusal for api-refused and
-// file-refused. uploaded: the upload URL took the bytes; upload-refused: it answered a status other than 2xx, so Slack
-// holds no bytes. file-redirected: a private file's response came from somewhere other than a Slack file origin, after
-// a redirect, so its bytes were not taken; endedAt is the scheme and host it came from, null for an address that does
-// not read as a URL with a host.
+// uploaded: the upload URL took the bytes; upload-refused: it answered a status other than 2xx, so Slack holds no
+// bytes.
 export const SlackPageResultSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('identity'),
@@ -92,10 +71,8 @@ export const SlackPageResultSchema = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ kind: z.literal('other-account') }),
   z.strictObject({ kind: z.literal('answer'), answer: SlackAnswerSchema }),
-  z.strictObject({ kind: z.literal('file'), data: z.string() }),
   z.strictObject({ kind: z.literal('uploaded') }),
   z.strictObject({ kind: z.literal('upload-refused'), status: HttpStatusSchema }),
-  z.strictObject({ kind: z.literal('file-redirected'), endedAt: ResponseHostSchema.nullable() }),
   z.strictObject({
     kind: z.literal('failed'),
     failure: z.enum(SLACK_PAGE_FAILURES),
@@ -106,7 +83,7 @@ export const SlackPageResultSchema = z.discriminatedUnion('kind', [
 export type SlackPageResult = z.infer<typeof SlackPageResultSchema>
 
 const isSlackAnswer = ({ kind }: SlackPageResult): boolean =>
-  kind === 'answer' || kind === 'file' || kind === 'uploaded' || kind === 'upload-refused' || kind === 'file-redirected'
+  kind === 'answer' || kind === 'uploaded' || kind === 'upload-refused'
 
 // The failures that come before the command's fetch call, so nothing went out to Slack, and those that come after
 // Slack answered it, with a status or a body that did not read.
@@ -119,12 +96,7 @@ const UNSENT_FAILURES: ReadonlySet<SlackPageFailure> = new Set([
   'deadline-passed',
 ])
 
-const ANSWERED_FAILURES: ReadonlySet<SlackPageFailure> = new Set([
-  'api-refused',
-  'api-no-answer',
-  'file-refused',
-  'file-bytes-lost',
-])
+const ANSWERED_FAILURES: ReadonlySet<SlackPageFailure> = new Set(['api-refused', 'api-no-answer'])
 
 // Whether a command's result shows that nothing went out to Slack: the page was signed in as another account, or the
 // command failed before its fetch call. Any other result, a failure the page could not name (uncaught) included, may
@@ -132,15 +104,15 @@ const ANSWERED_FAILURES: ReadonlySet<SlackPageFailure> = new Set([
 export const isNothingSent = (result: SlackPageResult): boolean =>
   result.kind === 'other-account' || (result.kind === 'failed' && UNSENT_FAILURES.has(result.failure))
 
-// Whether a command's result proves Slack answered its request: with its answer, a file's bytes, the upload URL's
-// status, a status or body that did not read, or a redirect away from Slack's file host.
+// Whether a command's result proves Slack answered its request: with its answer, the upload URL's status, or a status
+// or body that did not read.
 export const isAnsweredBySlack = (result: SlackPageResult): boolean =>
   result.kind === 'failed' ? ANSWERED_FAILURES.has(result.failure) : isSlackAnswer(result)
 
 // chrome.scripting serializes this function into the page, so it uses nothing from the module's scope. The signed-in
 // account is the workspace the tab shows (/client/<team>) and that workspace's user in the client's saved state. The
 // token is read here for the request the command makes and never leaves: the function answers only ids, Slack's
-// answers, file bytes, the scheme and host a file came from when that was not Slack's, and whether an upload took. It
+// answers and whether an upload took. It
 // posts the token, with the browser's cookies, only to the workspace's https address on Slack's own domain, and follows
 // no redirect with it, since the saved state is the page's to change. It writes nothing in the page. An error could quote what the page holds (a JSON parser quotes the text it
 // failed on), so none leaves the function: a command that fails answers failed with a fixed code (SLACK_PAGE_FAILURES).
@@ -157,11 +129,6 @@ export const runSlackPageCommand = async (command: SlackPageCommand): Promise<Sl
 
   // A workspace's own host on Slack's domain: example.slack.com, or example.enterprise.slack.com in an Enterprise Grid.
   const SLACK_API_HOSTNAME = /^[a-z0-9][a-z0-9-]*(?:\.enterprise)?\.slack\.com$/u
-
-  // Where a private file's bytes are taken from: files.slack.com, the host of url_private and url_private_download in
-  // Slack's file object (docs.slack.dev/messaging/working-with-files), and the only host the protocol accepts a file's
-  // address on (protocol slack.ts FILE_URL_HOSTNAME), written out since this function cannot import.
-  const SLACK_FILE_ORIGINS: ReadonlySet<string> = new Set(['https://files.slack.com'])
 
   // Slack's activity sessions, as its client bundle keeps them (module "837d"): each the page's own constant there.
   // - ENTERPRISE_ID: an Enterprise Grid's id (looksLikeEnterpriseTeamId).
@@ -465,29 +432,6 @@ export const runSlackPageCommand = async (command: SlackPageCommand): Promise<Sl
       return { ...answer, ok: answer.ok }
     }
 
-    // A private file, fetched with the browser's cookies and no token. Slack may answer a file's address with a redirect,
-    // and the browser shows the page where a redirect leads only once it followed it, so the fetch follows redirects and
-    // the bytes are taken only from a response that came from a Slack file origin: one from anywhere else answers
-    // file-redirected with the scheme and host it came from. The browser sends Slack's cookies, whose domain is
-    // slack.com, to no other domain.
-    const download = async (url: string): Promise<SlackPageResult> => {
-      const response = await sent('file-unreachable', () => fetch(url, { credentials: 'include', redirect: 'follow' }))
-      const endedAt = URL.parse(response.url)
-      if (endedAt === null || !SLACK_FILE_ORIGINS.has(endedAt.origin)) {
-        const isHostRead = endedAt !== null && endedAt.host !== ''
-
-        return { kind: 'file-redirected', endedAt: isHostRead ? `${endedAt.protocol}//${endedAt.host}` : null }
-      }
-
-      if (!response.ok) {
-        throw new PageFailure('file-refused', response.status)
-      }
-
-      const bytes = await guarded('file-bytes-lost', () => response.arrayBuffer())
-
-      return { kind: 'file', data: new Uint8Array(bytes).toBase64() }
-    }
-
     // The bytes of Slack's external upload, to the upload URL files.getUploadURLExternal answered. Nothing is shared yet.
     // A multipart body needs no preflight, and the upload URL itself grants the upload, so no cookies go with it. A
     // redirect is refused, so the bytes go out in this one request and to this one address.
@@ -505,8 +449,6 @@ export const runSlackPageCommand = async (command: SlackPageCommand): Promise<Sl
     switch (command.kind) {
       case 'call':
         return { kind: 'answer', answer: await callSlack(command.method, command.params, command.queries) }
-      case 'download':
-        return download(command.url)
       case 'upload':
         return upload(command.uploadUrl, command.filename, command.chunks)
     }

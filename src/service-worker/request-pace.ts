@@ -20,9 +20,10 @@ export const paceGapMs = (random: () => number): number => {
   return gap
 }
 
-// Sends one request to the site a turn acts on, in a turn of the pace (RequestPace). request must hand its command to
-// the page with nothing asynchronous before the hand-off, from which the request counts as sent, and calls unsent only
-// when the page's result, read, shows that nothing went out to the site.
+// Sends one request to the site a turn acts on, in a turn of the pace (RequestPace). request counts as sent from its
+// call, the send boundary: it hands its command to the page with nothing asynchronous before the hand-off, or makes the
+// service worker's own request after only the checks the page would make (the account, the deadline), and calls unsent
+// only when its result shows that nothing went out to the site.
 export type PacedSend = <TResult>(request: (unsent: () => void) => Promise<TResult>) => Promise<TResult>
 
 // Waits ms, or less once signal aborts.

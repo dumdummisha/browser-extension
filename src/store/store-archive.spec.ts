@@ -17,6 +17,7 @@ import {
 const REPOSITORY_ROOT = new URL('../../', import.meta.url)
 const EXTENSION_DIR = fileURLToPath(new URL('dist/extension', REPOSITORY_ROOT))
 const JsonObjectSchema = z.record(z.string(), z.unknown())
+const BuiltVersionSchema = z.object({ version: z.string(), background: z.object({ service_worker: z.string() }) })
 
 const readJson = (path: string): Record<string, unknown> =>
   JsonObjectSchema.parse(JSON.parse(readFileSync(path, 'utf8')))
@@ -24,11 +25,13 @@ const readJson = (path: string): Record<string, unknown> =>
 const PACKAGE_VERSION = readJson(fileURLToPath(new URL('package.json', REPOSITORY_ROOT))).version
 const SOURCE_MANIFEST = readJson(fileURLToPath(new URL('src/extension/manifest.json', REPOSITORY_ROOT)))
 
-// The extension's version and the protocol revision it carries, recorded together. Chromium keeps an extension's
-// service worker registration across a browser restart while the manifest's version is unchanged, so an extension
-// loaded from a folder that an update replaces keeps running the old worker until someone clicks Reload on the
-// extensions page. A new protocol revision therefore ships under a new version, and this record moves with both.
-const VERSION_RECORD = { protocolRevision: 3, extensionVersion: '0.2.0' }
+// The extension's version with the protocol revision and the service worker file it carries, recorded together. A
+// browser restart can keep running the worker Chromium stored at registration, even under a changed version (observed
+// in Chrome for Testing 158, headless); the worker reloads the extension at its start when its folder holds another
+// version than the one built into it (folder-version.ts). So a new protocol revision ships under a new version, or
+// the old worker keeps speaking the old one. A renamed worker file ships under a new version too: under an unchanged
+// version the stored registration keeps naming the old file, and the extension is left with no background.
+const VERSION_RECORD = { protocolRevision: 3, serviceWorker: 'service-worker.js', extensionVersion: '0.2.0' }
 
 // The store archive of the build `pnpm test` made, in a folder of the test's own.
 const packedArchive = async (context: TestContext): Promise<string> => {
@@ -54,7 +57,6 @@ describe('[store] Store archive - content', () => {
     const entries = execFileSync('/usr/bin/unzip', ['-Z1', archive], { encoding: 'utf8' }).trim().split('\n')
 
     assert.deepEqual(entries.toSorted(), [
-      'background.js',
       'icons/misha-128.png',
       'icons/misha-16.png',
       'icons/misha-32.png',
@@ -62,6 +64,7 @@ describe('[store] Store archive - content', () => {
       'manifest.json',
       'observer.js',
       'relay.js',
+      'service-worker.js',
     ])
   })
 
@@ -88,31 +91,40 @@ describe('[store] Store archive - content', () => {
 })
 
 describe('[store] Store archive - version', () => {
-  it("should change the extension's version with every protocol revision", () => {
+  it("should change the extension's version with every protocol revision and service worker file", () => {
     // Act
-    const extensionVersion = z.string().parse(readJson(join(EXTENSION_DIR, 'manifest.json')).version)
+    const { version, background } = BuiltVersionSchema.parse(readJson(join(EXTENSION_DIR, 'manifest.json')))
+    const built = { protocolRevision: PROTOCOL_REVISION, serviceWorker: background.service_worker, version }
 
     // Assert
-    const restartReason =
-      "Chromium keeps an extension's service worker across a browser restart while the manifest's version is " +
-      'unchanged, so an extension loaded from a folder would keep running the old worker until someone clicks Reload'
-    const isRevisionUnshipped =
-      PROTOCOL_REVISION !== VERSION_RECORD.protocolRevision && extensionVersion === VERSION_RECORD.extensionVersion
+    const unshipped = [
+      built.protocolRevision === VERSION_RECORD.protocolRevision
+        ? null
+        : `PROTOCOL_REVISION is ${built.protocolRevision}, not ${VERSION_RECORD.protocolRevision}: the service worker ` +
+          'reloads the extension at its start only when its folder holds another version than the one built into ' +
+          'it, and a browser restart can keep running the stored worker, so the old worker would keep speaking ' +
+          `revision ${VERSION_RECORD.protocolRevision}.`,
+      built.serviceWorker === VERSION_RECORD.serviceWorker
+        ? null
+        : `The service worker file is ${built.serviceWorker}, not ${VERSION_RECORD.serviceWorker}: under an ` +
+          'unchanged version Chromium keeps the stored registration of the old file after a restart, and the ' +
+          'extension is left with no background.',
+    ].filter((problem) => problem !== null)
 
-    if (isRevisionUnshipped) {
+    if (unshipped.length > 0 && built.version === VERSION_RECORD.extensionVersion) {
       assert.fail(
-        `PROTOCOL_REVISION is ${PROTOCOL_REVISION}, but the extension's version is still ${extensionVersion}, the ` +
-          `version that carries revision ${VERSION_RECORD.protocolRevision}. Raise the version in package.json and ` +
-          `record the new pair in VERSION_RECORD: ${restartReason}.`
+        `The extension's version is still ${built.version}. ${unshipped.join(' ')} Raise the version in ` +
+          'package.json and record the new values in VERSION_RECORD (observed in Chrome for Testing 158, headless).'
       )
     }
 
     assert.deepEqual(
-      { protocolRevision: PROTOCOL_REVISION, extensionVersion },
+      { protocolRevision: built.protocolRevision, serviceWorker: built.serviceWorker, extensionVersion: built.version },
       VERSION_RECORD,
-      `The extension's version ${extensionVersion} with protocol revision ${PROTOCOL_REVISION} is not the pair ` +
-        'VERSION_RECORD names. Record the current pair, keeping a new revision on a version no build with another ' +
-        `revision carried: ${restartReason}.`
+      `The built extension (version ${built.version}, protocol revision ${built.protocolRevision}, service worker ` +
+        `${built.serviceWorker}) is not what VERSION_RECORD names. Record the current values, keeping a new revision ` +
+        'or worker file on a version no earlier build carried: a restart can keep running the stored worker, which ' +
+        'reloads the extension only when its folder holds another version.'
     )
   })
 })

@@ -9,7 +9,7 @@
 // scripts, so no page script can answer that first handshake. A relay can also come later: Chrome cuts the relay of
 // every open tab off from the extension once the extension reloads, updates or is turned off and on, and puts the
 // manifest's scripts only into documents that load afterwards, so the service worker injects a relay into each open
-// Slack tab whose relay no longer runs (background.ts). The observer came with the document and has kept watching
+// Slack tab whose relay no longer runs (service-worker.ts). The observer came with the document and has kept watching
 // Slack's socket, so it answers every ready event with a channel of its own and keeps posting on every channel it
 // handed out. A ready event a page script dispatched gets a copy of what the observer passes on, which the page holds
 // anyway, and never takes the channel from the relay. A page script can also answer a later relay's ready event with a

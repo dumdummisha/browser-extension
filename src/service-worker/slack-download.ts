@@ -15,7 +15,7 @@ import type { IAbandonment, IPartChannel } from './bridge-requests.js'
 // address on (protocol slack.ts FILE_URL_HOSTNAME).
 const SLACK_FILE_ORIGINS: ReadonlySet<string> = new Set(['https://files.slack.com'])
 
-// Why a download did not complete, as a fixed code, which the caller words (background.ts):
+// Why a download did not complete, as a fixed code, which the caller words (service-worker.ts):
 // - deadline-passed: the caller's deadline passed before the request went out, so nothing was sent
 // - caller-gone: the caller gave up before the request went out, so nothing was sent
 // - file-unreachable: fetch rejected, so no response came (a network failure, or a request the browser blocked)

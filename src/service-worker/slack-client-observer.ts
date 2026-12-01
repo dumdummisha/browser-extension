@@ -169,7 +169,7 @@ export class SlackClientObserver {
     }
   }
 
-  // A request that completed or failed, wherever it ended, Slack or not (background.ts REQUEST_ENDINGS): one that never
+  // A request that completed or failed, wherever it ended, Slack or not (service-worker.ts REQUEST_ENDINGS): one that never
   // sent its headers (a failure, a response from the cache) supplies no shape. Any request id may arrive here; one the
   // observer never took changes nothing.
   public requestEnded(requestId: string): void {

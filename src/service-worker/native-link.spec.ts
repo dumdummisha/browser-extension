@@ -4,11 +4,24 @@ import { IDBFactory } from 'fake-indexeddb'
 import type { BridgeEvent } from '../protocol/events.js'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import { slackEventKey } from '../protocol/slack.js'
+import { RELOADED_FOR_KEY } from './folder-version.js'
 import { openPendingQueue, PendingQueueWriter } from './pending-queue-writer.js'
-import { chromeEvent, emit, fakeWebRequest, HOST_HELLO, type IChromeEvent, settled } from './testing.js'
+import {
+  BUILT_MANIFEST,
+  chromeEvent,
+  emit,
+  fakeFolder,
+  fakeWebRequest,
+  HOST_HELLO,
+  type IChromeEvent,
+  type IFakeFolder,
+  settled,
+  unhandledRejection,
+} from './testing.js'
 
-// The service worker's native link under the races of its asynchronous status work: the status snapshot a listener
-// waits for is held by the test, and the link turns incompatible or is replaced while it waits.
+// The service worker's native link: the version check its start makes before it opens one, and the races of its
+// asynchronous status work, where the status snapshot a listener waits for is held by the test, and the link turns
+// incompatible or is replaced while it waits.
 
 // One native port the worker opened: what the host sends it, and every frame the worker posted on it.
 interface IFakePort {
@@ -17,11 +30,12 @@ interface IFakePort {
   readonly posted: unknown[]
 }
 
-// The fake Chrome of one worker: its ports in the order it opened them, its reconnect alarm, and the answer of
-// tabs.query, which the status snapshot waits for.
+// The fake Chrome of one worker: its ports in the order it opened them, its reconnect alarm, the answer of tabs.query,
+// which the status snapshot waits for, and the extension's folder and storage its start reads.
 interface IFakeChrome {
   readonly ports: IFakePort[]
   readonly onAlarm: IChromeEvent
+  readonly folder: IFakeFolder
   tabsAnswer: () => Promise<unknown[]>
 }
 
@@ -37,7 +51,20 @@ const EXTENSION_HELLO = {
   componentVersion: EXTENSION_VERSION,
 }
 
+// The built manifest with another version, as in a folder an update replaced while the worker was stored.
+const OTHER_VERSION = '99.0.0'
+const OTHER_MANIFEST = JSON.stringify({ ...JSON.parse(BUILT_MANIFEST), version: OTHER_VERSION })
+
 let workers = 0
+
+// Waits for the condition, and fails with message when it never holds.
+const until = async (condition: () => boolean, message: string): Promise<void> => {
+  for (let step = 0; step < 50 && !condition(); step += 1) {
+    await settled()
+  }
+
+  assert.ok(condition(), message)
+}
 
 // Waits for the port to have posted at least count frames, and fails with what it posted when it never does.
 const untilPosted = async (port: IFakePort, count: number): Promise<void> => {
@@ -75,7 +102,10 @@ const fakeChrome = (state: IFakeChrome): object => ({
     },
     onMessage: chromeEvent(),
     getManifest: () => ({ name: 'Misha Browser', version: EXTENSION_VERSION }),
+    getURL: state.folder.getURL,
+    reload: state.folder.reload,
   },
+  storage: state.folder.storage,
   action: { setBadgeText: () => Promise.resolve(), setTitle: () => Promise.resolve() },
   tabs: {
     query: () => state.tabsAnswer(),
@@ -88,9 +118,9 @@ const fakeChrome = (state: IFakeChrome): object => ({
   alarms: { create: () => Promise.resolve(), onAlarm: state.onAlarm },
 })
 
-// A worker of the test's own, whose pending queue already holds EVENT, with its first native port open. The worker is
-// left with no listener attached when the test ends, so no redelivery timer outlives it.
-const startWorker = async (context: TestContext): Promise<IFakeChrome> => {
+// A worker of the test's own on folder, whose pending queue already holds EVENT. The worker is left with no listener
+// attached when the test ends, so no redelivery timer outlives it.
+const loadWorker = async (context: TestContext, folder: IFakeFolder): Promise<IFakeChrome> => {
   const factory = new IDBFactory()
 
   const seeding = new PendingQueueWriter(() => openPendingQueue(factory), {
@@ -101,17 +131,25 @@ const startWorker = async (context: TestContext): Promise<IFakeChrome> => {
   await seeding.recover()
   assert.equal(await seeding.admit(EVENT), 'stored')
 
-  const state: IFakeChrome = { ports: [], onAlarm: chromeEvent(), tabsAnswer: () => Promise.resolve([]) }
+  const state: IFakeChrome = { ports: [], onAlarm: chromeEvent(), folder, tabsAnswer: () => Promise.resolve([]) }
   Object.defineProperty(globalThis, 'indexedDB', { value: factory, configurable: true })
   Object.defineProperty(globalThis, 'chrome', { value: fakeChrome(state), configurable: true })
   workers += 1
-  await import(`../extension/background.js?native-link=${workers}`)
+  await import(`../extension/service-worker.js?native-link=${workers}`)
 
   context.after(() => {
     for (const port of state.ports) {
       emit(port.onDisconnect)
     }
   })
+
+  return state
+}
+
+// A worker of the test's own on the built extension's folder, with its first native port open.
+const startWorker = async (context: TestContext): Promise<IFakeChrome> => {
+  const state = await loadWorker(context, fakeFolder())
+  await until(() => state.ports.length > 0, 'The worker opened no native port')
 
   return state
 }
@@ -145,6 +183,62 @@ const holdSnapshot = (state: IFakeChrome): { readonly queried: Promise<void>; re
     },
   }
 }
+
+describe('[service-worker] Native link - version check at start', () => {
+  it('should open its native port without reloading when its folder holds the built manifest', async (context) => {
+    // Act - the built worker reads the built manifest: the version built into it is the manifest's
+    const state = await loadWorker(context, fakeFolder())
+    await until(() => state.ports.length > 0, 'The worker opened no native port')
+
+    // Assert
+    assert.deepEqual([state.folder.reloads(), state.folder.stored], [0, {}])
+  })
+
+  it('should reload once, remembering the folder version, and open no port when its folder holds another version', async (context) => {
+    // Act
+    const state = await loadWorker(context, fakeFolder(OTHER_MANIFEST))
+    await until(() => state.folder.reloads() > 0, 'The worker never reloaded')
+    emit(state.onAlarm)
+    await settled()
+
+    // Assert
+    assert.deepEqual(
+      [state.folder.reloads(), state.folder.stored, state.ports.length],
+      [1, { [RELOADED_FOR_KEY]: OTHER_VERSION }, 0]
+    )
+  })
+
+  it('should open its native port without reloading again for a folder version it reloaded for, and report it', async (context) => {
+    // Arrange - a reload for the folder's version already ran and left this worker running
+    const reported = unhandledRejection(context)
+    const folder = fakeFolder(OTHER_MANIFEST, { [RELOADED_FOR_KEY]: OTHER_VERSION })
+
+    // Act
+    const state = await loadWorker(context, folder)
+    const failure = await reported
+
+    // Assert
+    await until(() => state.ports.length > 0, 'The worker opened no native port')
+    assert.equal(state.folder.reloads(), 0)
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /^The extension's folder holds version 99\.0\.0, but its service worker still runs /u)
+  })
+
+  it('should open its native port without reloading when its folder manifest cannot be read, and report it', async (context) => {
+    // Arrange
+    const reported = unhandledRejection(context)
+
+    // Act
+    const state = await loadWorker(context, fakeFolder('not a manifest'))
+    const failure = await reported
+
+    // Assert
+    await until(() => state.ports.length > 0, 'The worker opened no native port')
+    assert.equal(state.folder.reloads(), 0)
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /^The service worker could not read its folder's manifest\.json/u)
+  })
+})
 
 describe('[service-worker] Native link - listener races', () => {
   it('should send no status or event on a link that turns incompatible while its snapshot is taken, and keep the event', async (context) => {

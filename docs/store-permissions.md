@@ -80,7 +80,19 @@ Each section is written to be pasted into the store's justification field for th
 - A service worker or browser restart while writes fail loses every held event the Misha app has not acknowledged, and the in-memory count of lost ones, with no record of either.
 - A stored event has no age limit. It stays, and is forwarded again, until the Misha app acknowledges it.
 - A stored event holds the account it came to and the message cut down to the fields listed under Slack transport limits.
-- Nothing else the extension owns is written to disk: the network log (see `webRequest`), page outlines, a running download's parts and an upload's chunks (see `scripting`) stay in the service worker's memory.
+- Apart from the one version number under `storage`, nothing else the extension owns is written to disk: the network log (see `webRequest`), page outlines, a running download's parts and an upload's chunks (see `scripting`) stay in the service worker's memory.
+
+### `storage`
+
+**Capability:** Keeps values in the extension's own `chrome.storage.local` area.
+
+**Justification:** When the service worker starts, it compares the version built into it with the version in its folder's `manifest.json`, and reloads the extension when they differ, so a browser that kept running an older stored service worker after the folder was updated loads the folder's files. It keeps the folder version it reloaded for in `chrome.storage.local`, so it reloads at most once for each version.
+
+**When data flows:** Automatic. Read each time the service worker starts, and written only when it reloads the extension for a folder version. It carries no data about the user.
+
+**Limits:**
+
+- It holds one value: the extension version the service worker last reloaded the extension for. It holds no browsing, Slack or user data.
 
 ### `tabs`
 

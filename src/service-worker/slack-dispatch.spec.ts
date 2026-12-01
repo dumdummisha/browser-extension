@@ -2,10 +2,20 @@ import assert from 'node:assert/strict'
 import { after, before, describe, it, type Mock, type TestContext } from 'node:test'
 import { FILE_CHUNK_BYTES } from '../protocol/slack.js'
 import type { SlackPageCommand } from './slack-page.js'
-import { chromeEvent, emit, fakeWebRequest, HOST_HELLO, type IChromeEvent, settled, tick } from './testing.js'
+import {
+  chromeEvent,
+  emit,
+  fakeFolder,
+  fakeWebRequest,
+  HOST_HELLO,
+  type IChromeEvent,
+  settled,
+  tick,
+  unhandledRejection,
+} from './testing.js'
 
-// The service worker's Slack dispatch (extension/background.ts), driven through its native port as the relay drives
-// it: the build's bundle of background.ts runs in a fake Chrome, whose Slack tabs run each command handed to them
+// The service worker's Slack dispatch (extension/service-worker.ts), driven through its native port as the relay drives
+// it: the build's bundle of service-worker.ts runs in a fake Chrome, whose Slack tabs run each command handed to them
 // through the page function itself, against pages with made-up state and a mocked fetch, and whose relays answer the
 // client queries a test gives them. Each test starts a worker of its own, a fresh copy of the bundle, so it sees the
 // startup attachment of its own tabs. The fake Chrome binds an injection with documentIds and a message with documentId
@@ -69,13 +79,14 @@ interface IPostedPart {
   readonly data: string
 }
 
-// The worker's latest native port (its messages and its disconnect), its reconnect alarm, the replies waiting for its
-// answers, every part it posted, and whether each part is acknowledged as soon as it is posted, as a client reading its
+// The worker's latest native port (its messages and its disconnect), when it was opened, its reconnect alarm, the
+// replies waiting for its answers, every part it posted, and whether each part is acknowledged as soon as it is posted, as a client reading its
 // stream does; the ack comes on the port the part came on, after the worker's own work, since a port's message never
 // arrives inside the code that posts.
 interface IWorkerPort {
   portMessages: IChromeEvent
   disconnect: IChromeEvent
+  connected: Promise<void>
   alarm: IChromeEvent
   replies: Map<number, (reply: unknown) => void>
   parts: IPostedPart[]
@@ -120,6 +131,7 @@ const browser: IFakeBrowser = { tabs: [], handOvers: [], relayReads: [], injecti
 const workerPort: IWorkerPort = {
   portMessages: chromeEvent(),
   disconnect: chromeEvent(),
+  connected: Promise.resolve(),
   alarm: chromeEvent(),
   replies: new Map(),
   parts: [],
@@ -223,6 +235,9 @@ const fakeChrome = (): object => {
   const replies = new Map<number, (reply: unknown) => void>()
   const parts: IPostedPart[] = []
   const alarm = chromeEvent()
+  const connected = Promise.withResolvers<undefined>()
+  const folder = fakeFolder()
+  workerPort.connected = connected.promise
   workerPort.replies = replies
   workerPort.parts = parts
   workerPort.alarm = alarm
@@ -255,12 +270,16 @@ const fakeChrome = (): object => {
         const disconnect = chromeEvent()
         workerPort.portMessages = portMessages
         workerPort.disconnect = disconnect
+        connected.resolve(undefined)
 
         return { onMessage: portMessages, onDisconnect: disconnect, postMessage: postOn(portMessages) }
       },
       onMessage: chromeEvent(),
       getManifest: () => ({ name: 'Misha Browser', version: '1.2.3' }),
+      getURL: folder.getURL,
+      reload: folder.reload,
     },
+    storage: folder.storage,
     action: { setBadgeText: () => Promise.resolve(), setTitle: () => Promise.resolve() },
     tabs: {
       query: () =>
@@ -335,7 +354,8 @@ const slackTab = (id: number, account: IAccount = { teamId: `T0DISPATCH${id}`, u
   return tab
 }
 
-// Starts a worker of its own for the test on these tabs, with the clock at NOW.
+// Starts a worker of its own for the test on these tabs, with the clock at NOW, and says the host's hello once the
+// worker's version check let it open its native port.
 const startWorker = async (context: TestContext, tabs: IFakeTab[]): Promise<void> => {
   context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW })
   browser.tabs = tabs
@@ -345,7 +365,8 @@ const startWorker = async (context: TestContext, tabs: IFakeTab[]): Promise<void
   browser.runInPage = runAtOnce
   Object.defineProperty(globalThis, 'chrome', { value: fakeChrome(), configurable: true })
   workers += 1
-  await import(`../extension/background.js?worker=${workers}`)
+  await import(`../extension/service-worker.js?worker=${workers}`)
+  await workerPort.connected
 
   emit(workerPort.portMessages, HOST_HELLO)
 }
@@ -409,24 +430,6 @@ const supplyBase64 = (context: TestContext): void => {
     Reflect.deleteProperty(Uint8Array, 'fromBase64')
     Reflect.deleteProperty(Uint8Array.prototype, 'toBase64')
   })
-}
-
-// Takes the test runner's unhandled rejection listeners off for the test, and answers the first rejection no handler
-// took: the startup pass throws the tabs whose relay could not be attached that way, so Chrome lists them.
-const unhandledRejection = (context: TestContext): Promise<unknown> => {
-  const runner = process.listeners('unhandledRejection')
-  const { promise, resolve } = Promise.withResolvers<unknown>()
-  process.removeAllListeners('unhandledRejection')
-  process.on('unhandledRejection', resolve)
-
-  context.after(() => {
-    process.removeAllListeners('unhandledRejection')
-    for (const listener of runner) {
-      process.on('unhandledRejection', listener)
-    }
-  })
-
-  return promise
 }
 
 const postMessageCall = ({ account }: IFakeTab): unknown => ({

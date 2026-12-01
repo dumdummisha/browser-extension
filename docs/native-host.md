@@ -27,7 +27,7 @@ The installer stops with an error when:
 
 The "Load unpacked" picker shows an app as a single item it does not open. A folder inside an app, as in the Misha app, is reached with Cmd+Shift+G and its path, which is the route the installer's message gives. Load the extension from that folder and not from a copy: a copy loads with the same id, because the id comes from the manifest's key, but it does not update when the folder does.
 
-An update that replaces the folder's files reaches the browser at its next restart only because the extension's version changes with every release users must receive. Chromium keeps an extension's service worker across a restart while the manifest's version is unchanged, so a rebuild under the same version, such as a local build from this repository, needs the Reload button on the extensions page.
+After an update that replaces the folder's files, click Reload on the extension's card on the extensions page: that always loads the new files. A browser restart is not the same thing. Chromium keeps an extension's service worker across a restart while the manifest's version is unchanged, so a rebuild under the same version, such as a local build from this repository, keeps running the old worker until the Reload. The extension's version changes with every release users must receive so that a restart can pick the new worker up; that part is read from Chromium's source and has not been observed in a browser yet.
 
 ## What a reload keeps
 

@@ -2,19 +2,21 @@ import { z } from 'zod'
 import { chromeVersionProblem } from '../protocol/chrome-version.js'
 
 // Whether the service worker reloads the extension when it starts (service-worker.ts checkFolderVersion). After a
-// browser restart, Chromium can run the worker script it stored at registration rather than the one now in the
-// extension's folder: in Chrome for Testing 158, headless, a changed manifest version did not replace the stored worker,
-// and the extension's own reload did. So the worker compares the version the build compiled into it with the version in
-// its folder's manifest.json, and on a difference reloads the extension. Its reload record (reload-record.ts) keeps the
-// last folder version for which an automatic reload was attempted, so the same attempt is not repeated across starts.
-// The record commits before the reload, so an attempt that a crash interrupts is not retried: that needs the Reload
-// button. A prototype of this check, which kept its record in chrome.storage.local, was observed in the same browser:
-// the new worker's code ran 10 to 12 ms after the reload, and over six starts it attempted one reload.
+// browser restart, Chromium can start the worker script it stored at registration rather than the one now in the
+// extension's folder, even when the folder's manifest has a new version (observed with small test extensions in Chrome
+// for Testing 158, headless). So the worker compares the version the build compiled into it with the version in its
+// folder's manifest.json, and on a difference reloads the extension. With this extension's builds in the same browser,
+// a folder replaced while the browser was closed ran its new code about a third of a second after the next browser
+// start, after one reload. The check runs only when the worker starts, and the reconnect alarm (config.ts
+// RECONNECT_PERIOD_MINUTES) or an open native port keeps a running worker from stopping, so a folder replaced in a
+// running browser waits for a browser restart or the Reload button. Its reload record (reload-record.ts) keeps the last
+// folder version for which an automatic reload was attempted, so the same attempt is not repeated across starts. The
+// record commits before the reload, so an attempt that a crash interrupts is not retried: that needs the Reload button.
 
 // How long the start's version check may take before the worker abandons it and opens the bridge without it. A
-// resource bound chosen between two limits: far above the check's measured time (1 to 10 ms from a stale worker's start
-// to its reload, measured on the prototype in Chrome for Testing 158), and below the 30 seconds of inactivity after which
-// Chrome ends an extension service worker
+// resource bound chosen between two limits: far above the check's measured time (under a tenth of a second from a stale
+// worker's start to its reload, measured on this extension's build in Chrome for Testing 158), and below the 30 seconds
+// of inactivity after which Chrome ends an extension service worker
 // (https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle, "Idle and shutdown"),
 // leaving room for the native connection within that lifetime.
 export const FOLDER_CHECK_TIMEOUT_MS = 10_000

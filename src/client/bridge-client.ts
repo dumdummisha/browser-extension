@@ -106,7 +106,8 @@ export class BridgeClient {
   private nextId = 1
   private isClosed = false
 
-  // A timeout that is not a finite number would make every deadline the client sets one that never comes.
+  // Only a finite request timeout is accepted: NaN and positive infinity would leave every wait without a deadline it
+  // can reach.
   constructor(private readonly options: IBridgeClientOptions) {
     if (!Number.isFinite(options.requestTimeoutMs)) {
       throw new RangeError(

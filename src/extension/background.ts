@@ -36,6 +36,11 @@ import { attachRelay, type IRelayScripting, probeRelay, RelayProbeSchema } from 
 import { type PacedSend, paceGapMs, RequestPace } from '../service-worker/request-pace.js'
 import { serially } from '../service-worker/serially.js'
 import { type ISlackPage, SlackClientObserver } from '../service-worker/slack-client-observer.js'
+import {
+  fetchSlackFile,
+  type SlackDownloadFailure,
+  type SlackDownloadResult,
+} from '../service-worker/slack-download.js'
 import { slackEventOf } from '../service-worker/slack-frame.js'
 import {
   isAnsweredBySlack,
@@ -60,7 +65,8 @@ import {
 import { startTabTracking, TAB_HANDLERS } from './tab-commands.js'
 
 // The service worker: the native port to the host, the pending queue and its forwarding, the status, the Slack bridge
-// methods, each run in a Slack tab signed in as the account it names and at a person's pace (request-pace.ts), and the
+// methods, each run for the account it names only while a Slack tab is signed in as it, at a person's pace
+// (request-pace.ts): a Web API call and an upload in that tab, a private file's download from the worker itself; and the
 // tab commands of the browser tools (tab-commands.ts). What the page reports is data: it becomes events and status,
 // never a native command, and the client query its relay holds only shapes the envelope of a Web API call the Misha
 // app asked for (callSlack).
@@ -156,10 +162,6 @@ const PAGE_FAILURE_TEXT: Readonly<Record<SlackPageFailure, string>> = {
   'api-unreachable': "Slack's Web API could not be reached",
   'api-refused': "Slack's Web API refused the call",
   'api-no-answer': "Slack's Web API answered no JSON object with a boolean ok",
-  'file-unreachable':
-    'Slack could not be reached for the file: the request failed before a readable response reached the page, as a network or browser-policy failure (a connection error or a refused cross-origin read, for example) causes',
-  'file-refused': 'Slack refused the file',
-  'file-bytes-lost': "The file's bytes did not arrive",
   'upload-unreachable': 'The upload URL could not be reached or answered a redirect',
   'uncaught': 'The command failed in the page',
 }
@@ -180,13 +182,6 @@ const readPageResult = (tabId: number, answered: unknown): SlackPageResult => {
 }
 
 // The result, unless it is a failure, which becomes an error worded from its code and status.
-// Where a private file's response came from when it was not Slack's file host, in words: its scheme and host, or that
-// the browser gave no address that reads.
-const redirectedText = (endedAt: string | null): string =>
-  endedAt === null
-    ? 'The response for the file came from an address that does not read as a URL with a host, so its bytes were not taken'
-    : `Slack redirected the file to ${endedAt}, away from https://files.slack.com, so its bytes were not taken`
-
 const unlessFailed = (tabId: number, command: SlackPageCommand, result: SlackPageResult): SlackPageResult => {
   const failedCommand = `The Slack page in tab ${tabId} failed ${command.kind}`
 
@@ -194,10 +189,6 @@ const unlessFailed = (tabId: number, command: SlackPageCommand, result: SlackPag
     const { failure, status } = result
     const refusal = status === null ? '' : ` (HTTP ${status})`
     throw new Error(`${failedCommand}: ${PAGE_FAILURE_TEXT[failure]}${refusal}`)
-  }
-
-  if (result.kind === 'file-redirected') {
-    throw new Error(`${failedCommand}: ${redirectedText(result.endedAt)}`)
   }
 
   return result
@@ -328,7 +319,7 @@ const requestInPage = async (
   { key, command }: IPageRequest,
   unsent: () => void
 ): Promise<SlackPageResult> => {
-  // Only a Web API call's key, its fresh request id, is this request's alone; the client may fetch a file's address too.
+  // Only a Web API call's key, its fresh request id, is this request's alone; an upload's is the address it posts to.
   const release = clientObserver.exclude(page, key, command.kind === 'call')
   let isAnswered = false
 
@@ -399,12 +390,6 @@ const inSlackTab = async (
 
   return { kind: 'unanswered', reloadTabs, unqueriedTabs }
 }
-
-// A request whose page needs nothing prepared: a download, which uses no client query.
-const unprepared =
-  (request: IPageRequest): PageRequestPreparation =>
-  () =>
-    Promise.resolve(() => request)
 
 // A Web API call in a page: prepared with the client queries the page's relay holds, and skipped when it has none to
 // give; then built inside send, with a fresh request id and, for each workspace API, the query its client called it
@@ -565,6 +550,67 @@ const uploadToSlack = (
     return preparedUploadOf(uploaded, ticket.fileId)
   })
 
+// What each failure code of a download says (slack-download.ts SlackDownloadFailure). Worded here, so no error quotes a
+// response.
+const DOWNLOAD_FAILURE_TEXT: Readonly<Record<SlackDownloadFailure, string>> = {
+  'deadline-passed': PAGE_FAILURE_TEXT['deadline-passed'],
+  'file-unreachable':
+    'Slack could not be reached for the file: no response came, as a network failure or a request the browser blocked causes (a connection error, for example)',
+  'file-refused': 'Slack refused the file',
+  'file-bytes-lost': "The file's bytes did not arrive",
+}
+
+// The file's bytes, unless the download failed, which becomes an error worded from its code and status, or from the
+// scheme and host a response from elsewhere came from, or that the browser gave no address that reads.
+const downloadedBytes = (result: SlackDownloadResult): Uint8Array => {
+  if (result.kind === 'failed') {
+    const refusal = result.status === null ? '' : ` (HTTP ${result.status})`
+    throw new Error(`${DOWNLOAD_FAILURE_TEXT[result.failure]}${refusal}`)
+  }
+
+  if (result.kind === 'file-redirected') {
+    throw new Error(
+      result.endedAt === null
+        ? 'The response for the file came from an address that does not read as a URL with a host, so its bytes were not taken'
+        : `Slack redirected the file to ${result.endedAt}, away from https://files.slack.com, so its bytes were not taken`
+    )
+  }
+
+  return result.bytes
+}
+
+const noSlackTab = (account: SlackAccount): Error =>
+  new Error(`${NO_SLACK_TAB_ERROR}: no open Slack tab is signed in as ${slackAccountId(account)}`)
+
+const isSignedIn = async (account: SlackAccount): Promise<boolean> => (await signedInPages(account)).length > 0
+
+// A private file, fetched by the service worker in a turn of the workspace's pace, and only for an account an open Slack
+// tab is signed in as: when the turn starts, so a download no tab would make waits no gap, and again right before the
+// fetch, after the gap, where the page that ran a download used to check its account. A download for an account no tab
+// shows any more, or whose deadline passed, sends nothing.
+const downloadFromSlack = (account: SlackAccount, url: string, abandonment: IAbandonment): Promise<Uint8Array> =>
+  pace.turn(account.teamId, abandonment, async (send) => {
+    if (!(await isSignedIn(account))) {
+      throw noSlackTab(account)
+    }
+
+    const result = await send(async (unsent) => {
+      if (!(await isSignedIn(account))) {
+        unsent()
+        throw noSlackTab(account)
+      }
+
+      const fetched = await fetchSlackFile(url, abandonment.deadline)
+      if (fetched.kind === 'failed' && fetched.failure === 'deadline-passed') {
+        unsent()
+      }
+
+      return fetched
+    })
+
+    return downloadedBytes(result)
+  })
+
 const slackHandlers: Handlers = {
   slackCall: (raw, abandonment) => {
     const { account, method, params } = SLACK_BRIDGE_METHODS.slackCall.params.parse(raw)
@@ -573,28 +619,7 @@ const slackHandlers: Handlers = {
   },
   slackDownload: async (raw, abandonment) => {
     const { account, url } = SLACK_BRIDGE_METHODS.slackDownload.params.parse(raw)
-
-    const answered = await pace.turn(account.teamId, abandonment, (send) =>
-      inSlackTab(
-        account,
-        send,
-        unprepared({
-          key: new URL(url).href,
-          command: { kind: 'download', account, url, deadline: abandonment.deadline },
-        })
-      )
-    )
-
-    if (answered.kind === 'unanswered') {
-      throw new Error(`${NO_SLACK_TAB_ERROR}: no open Slack tab is signed in as ${slackAccountId(account)}`)
-    }
-
-    const { result } = answered
-    if (result.kind !== 'file') {
-      throw unexpected(result)
-    }
-
-    const bytes = Uint8Array.fromBase64(result.data)
+    const bytes = await downloadFromSlack(account, url, abandonment)
     const downloadId = crypto.randomUUID()
 
     if (bytes.byteLength > 0) {

@@ -12,8 +12,8 @@ const USER_ID_PATTERN = /^[UW][A-Z0-9]{2,}$/u
 const ACCOUNT_ID_PATTERN = /^slack:(?<teamId>[TE][A-Z0-9]{2,}):(?<userId>[UW][A-Z0-9]{2,})$/u
 // A Slack message timestamp: epoch seconds, a dot, then the microseconds that make it unique in its conversation.
 const SLACK_TS_PATTERN = /^\d{9,10}\.\d{6}$/u
-// The only address a private file's download starts from, fetched with the browser's cookies; the page follows the
-// redirects the browser permits and consumes only a readable final response from https://files.slack.com (slack-page.ts).
+// The only address a private file's download starts from, fetched by the service worker with the browser's cookies; it
+// follows redirects and takes the bytes only from a final response from https://files.slack.com (slack-download.ts).
 const FILE_URL_PROTOCOL = /^https$/u
 const FILE_URL_HOSTNAME = /^files\.slack\.com$/u
 

@@ -97,9 +97,10 @@ const workerPort: IWorkerPort = { portMessages: chromeEvent(), replies: new Map(
 let workers = 0
 
 // The page whose globals a running command reads. Pages run one command at a time, so no command reads another tab's
-// page while it awaits.
+// page while it awaits. isPageRunning: whether a page command is running, so a fetch made now is the page's.
 let shownTab: IFakeTab | null = null
 let pageTurns: Promise<unknown> = Promise.resolve()
+let isPageRunning = false
 
 const shown = (): IFakeTab => {
   assert.ok(shownTab !== null, 'a page global was read outside a page command')
@@ -108,10 +109,15 @@ const shown = (): IFakeTab => {
 }
 
 const inPage = <TResult>(tab: IFakeTab, run: () => Promise<TResult>): Promise<TResult> => {
-  const turn = pageTurns.then(() => {
+  const turn = pageTurns.then(async () => {
     shownTab = tab
+    isPageRunning = true
 
-    return run()
+    try {
+      return await run()
+    } finally {
+      isPageRunning = false
+    }
   })
 
   pageTurns = turn.then(
@@ -907,6 +913,118 @@ describe('[extension] Slack dispatch - tabs that cannot send', () => {
   })
 })
 
+// The file of the reported case: Slack answers it 200 with its bytes and no CORS headers, so a Slack page's fetch of it
+// rejects, as the browser refuses the page a cross-origin read its origin is not allowed, while the extension's own
+// context reads it.
+const FORCED_FILE = '<!doctype html><p>made-up notes</p>'
+
+const mockFileWithoutCors = (context: TestContext): { readonly fetches: number[] } => {
+  const fetches: number[] = []
+
+  context.mock.method(globalThis, 'fetch', (input: Parameters<typeof fetch>[0]) => {
+    fetches.push(Date.now())
+    if (isPageRunning) {
+      return Promise.reject(new TypeError('Failed to fetch'))
+    }
+
+    const headers = { 'Content-Type': 'application/force-download' }
+
+    return Promise.resolve(answeredAt(String(input), new Response(FORCED_FILE, { headers })))
+  })
+
+  return { fetches }
+}
+
+const pulledText = async (reply: unknown, id: number): Promise<string> => {
+  const { result } = reply as { readonly result: { readonly downloadId: string } }
+  const chunk = (await ask(id, 'slackDownloadChunk', { downloadId: result.downloadId, index: 0 })) as {
+    readonly result: { readonly data: string }
+  }
+
+  return Buffer.from(chunk.result.data, 'base64').toString()
+}
+
+describe('[extension] Slack dispatch - downloads', () => {
+  it('should read a file Slack answers with no CORS headers, which a Slack page may not read, from the service worker', async (context) => {
+    // Arrange
+    const tab = await startOnTab(context, 62)
+    supplyBase64(context)
+    const { fetches } = mockFileWithoutCors(context)
+
+    // Act
+    const reply = await ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+
+    // Assert
+    assert.partialDeepStrictEqual(reply, { type: 'reply', id: 1, result: { byteLength: FORCED_FILE.length } })
+    assert.equal(await pulledText(reply, 2), FORCED_FILE)
+    assert.deepEqual([fetches.length, browser.handOvers.filter(({ command }) => command.kind !== 'identity')], [1, []])
+  })
+
+  it("should ask the pace once per download, so a workspace's next download waits a gap", async (context) => {
+    // Arrange
+    const tab = await startOnTab(context, 66)
+    supplyBase64(context)
+    const { fetches } = mockFileWithoutCors(context)
+    await ask(1, 'slackDownload', { account: tab.account, url: FILE_URL })
+
+    // Act
+    const next = ask(2, 'slackDownload', { account: tab.account, url: FILE_URL })
+    await until(() => handedOver('identity').length === 3)
+    await settled()
+    await tick(context, GAP_MIN_MS - 1)
+    const beforeGap = fetches.length
+    await tick(context, GAP_MAX_MS - GAP_MIN_MS + 1)
+
+    // Assert
+    assert.partialDeepStrictEqual(await next, { type: 'reply', id: 2, result: { byteLength: FORCED_FILE.length } })
+    assert.deepEqual([beforeGap, fetches.length], [1, 2])
+  })
+
+  it('should send nothing and leave no gap when no open tab is signed in as the account', async (context) => {
+    // Arrange
+    const tab = await startOnTab(context, 67)
+    const { fetches } = mockFileWithoutCors(context)
+    const account = { teamId: 'T0OTHERTEAM', userId: tab.account.userId }
+
+    // Act
+    const reply = await ask(1, 'slackDownload', { account, url: FILE_URL })
+
+    // Assert
+    assert.deepEqual(reply, {
+      type: 'reply',
+      id: 1,
+      error: 'misha_no_slack_tab: no open Slack tab is signed in as slack:T0OTHERTEAM:U0EXAMPLE1',
+    })
+
+    assert.equal(fetches.length, 0)
+  })
+
+  it('should send nothing when the tab changed account during the gap, checking it right before the fetch', async (context) => {
+    // Arrange
+    const tab = await startOnTab(context, 68)
+    supplyBase64(context)
+    const { fetches } = mockFileWithoutCors(context)
+    const { account } = tab
+    await ask(1, 'slackDownload', { account, url: FILE_URL })
+
+    // Act
+    const next = ask(2, 'slackDownload', { account, url: FILE_URL })
+    await until(() => handedOver('identity').length === 3)
+    await settled()
+    tab.account = { teamId: account.teamId, userId: 'U0OTHER001' }
+    await tick(context, GAP_MAX_MS)
+
+    // Assert
+    assert.deepEqual(await next, {
+      type: 'reply',
+      id: 2,
+      error: `misha_no_slack_tab: no open Slack tab is signed in as slack:${account.teamId}:${account.userId}`,
+    })
+
+    assert.equal(fetches.length, 1)
+  })
+})
+
 describe('[extension] Slack dispatch - a download that fails', () => {
   const cases = [
     {
@@ -917,21 +1035,27 @@ describe('[extension] Slack dispatch - a download that fails', () => {
           answeredAt('https://files-edge.example:8443/T0EXAMPLE1/a.txt?sig=made-up-signature', new Response('OK'))
         ),
       error:
-        'The Slack page in tab 63 failed download: Slack redirected the file to https://files-edge.example:8443, away from https://files.slack.com, so its bytes were not taken',
+        'Slack redirected the file to https://files-edge.example:8443, away from https://files.slack.com, so its bytes were not taken',
     },
     {
       tabId: 64,
       name: 'ended at an address that does not read, saying so',
       answer: () => Promise.resolve(answeredAt('', new Response('OK'))),
       error:
-        'The Slack page in tab 64 failed download: The response for the file came from an address that does not read as a URL with a host, so its bytes were not taken',
+        'The response for the file came from an address that does not read as a URL with a host, so its bytes were not taken',
     },
     {
       tabId: 65,
-      name: 'got no readable response, calling it a network or browser-policy failure',
+      name: 'got no response, calling it a network failure or a request the browser blocked',
       answer: () => Promise.reject(new TypeError('Failed to fetch')),
       error:
-        'The Slack page in tab 65 failed download: Slack could not be reached for the file: the request failed before a readable response reached the page, as a network or browser-policy failure (a connection error or a refused cross-origin read, for example) causes',
+        'Slack could not be reached for the file: no response came, as a network failure or a request the browser blocked causes (a connection error, for example)',
+    },
+    {
+      tabId: 69,
+      name: 'was refused by files.slack.com, with its status',
+      answer: () => Promise.resolve(answeredAt(FILE_URL, new Response('', { status: 404 }))),
+      error: 'Slack refused the file (HTTP 404)',
     },
   ]
 

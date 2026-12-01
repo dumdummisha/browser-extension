@@ -346,6 +346,42 @@ describe('[service-worker] Slack download - the file', () => {
     assert.equal(body.reads, 2)
   })
 
+  it('should send every byte where it belongs across parts filled from the rest of reads and from fresh ones', async (context) => {
+    // Arrange - bytes that differ from their neighbours, read in pieces that split parts every way
+    atNow(context)
+    const sizes = [FILE_CHUNK_BYTES / 2 + 3, FILE_CHUNK_BYTES + 7, 100, FILE_CHUNK_BYTES - 50, 20]
+    const total = sizes.reduce((sum, size) => sum + size, 0)
+    const file = Uint8Array.from({ length: total }, (_, at) => (at * 7 + Math.floor(at / 251)) % 256)
+    const offsets = sizes.map((_, at) => sizes.slice(0, at).reduce((sum, size) => sum + size, 0))
+    const reads = sizes.map((size, at) => file.slice(offsets[at], (offsets[at] ?? 0) + size))
+    answeredWith(context, new FakeBody([...reads, 'end']))
+    const credit = new PartCredit()
+    const copies: Buffer[] = []
+
+    const channel: IPartChannel = {
+      send: (_index, bytes) => {
+        copies.push(Buffer.from(bytes))
+      },
+      credit: (index, signal) => {
+        const waited = credit.wait(index, signal)
+        queueMicrotask(() => credit.grant(index))
+
+        return waited
+      },
+    }
+
+    // Act
+    const result = await fetchSlackFile(FILE_URL, live(), channel)
+
+    // Assert
+    assert.deepEqual(result, { kind: 'file', byteLength: total })
+    assert.deepEqual(
+      copies.map(({ length }) => length),
+      [FILE_CHUNK_BYTES, FILE_CHUNK_BYTES, total - 2 * FILE_CHUNK_BYTES]
+    )
+    assert.deepEqual(Buffer.concat(copies), Buffer.from(file))
+  })
+
   it('should fill every part but the last from reads of any size', async (context) => {
     // Arrange - three reads of 300,000 bytes
     atNow(context)
@@ -698,6 +734,75 @@ describe('[service-worker] Slack download - callers that gave up', () => {
       status: null,
       receivedBytes: FILE_CHUNK_BYTES,
     })
+  })
+
+  it('should stop a fetch that never answers when its deadline timer runs out', async (context) => {
+    // Arrange - the fetch answers only its own signal, as a browser's does
+    atNow(context)
+    const fetched: { signal: AbortSignal | null } = { signal: null }
+
+    mockFetch(context, (signal) => {
+      fetched.signal = signal
+
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('The fetch was aborted', 'AbortError')))
+      })
+    })
+
+    const download = fetchSlackFile(FILE_URL, live(), partsOf(new PartCredit(), true).channel)
+    await until(() => fetched.signal !== null)
+
+    // Act
+    context.mock.timers.tick(DEADLINE - NOW)
+
+    // Assert
+    assert.deepEqual(await download, {
+      kind: 'failed',
+      failure: 'transfer-deadline-passed',
+      status: null,
+      receivedBytes: 0,
+    })
+    assert.equal(fetched.signal?.aborted, true)
+  })
+
+  it('should stop a read that never answers when its deadline timer runs out, cancelling the body', async (context) => {
+    // Arrange - the body's read answers only the fetch's signal
+    atNow(context)
+    const body = new FakeBody()
+    answeredWith(context, body)
+    const { channel, sent } = partsOf(new PartCredit(), true)
+    const download = fetchSlackFile(FILE_URL, live(), channel)
+    await until(() => body.reads === 1)
+
+    // Act
+    context.mock.timers.tick(DEADLINE - NOW)
+
+    // Assert
+    assert.deepEqual(await download, {
+      kind: 'failed',
+      failure: 'transfer-deadline-passed',
+      status: null,
+      receivedBytes: 0,
+    })
+    assert.deepEqual([sent, body.cancels, body.releases], [[], 1, 1])
+  })
+
+  it('should clear its deadline timer once it answered, so the fetch is never aborted after', async (context) => {
+    // Arrange
+    atNow(context)
+    const body = new FakeBody([bytesOf(FILE_TEXT), 'end'])
+    const { response } = responseOf(FILE_URL, body)
+    const { requests } = mockFetch(context, () => Promise.resolve(response))
+    const result = await fetchSlackFile(FILE_URL, live(), partsOf(new PartCredit(), true).channel)
+    const [, init] = requests[0] ?? []
+    assert.ok(typeof init === 'object' && init !== null && 'signal' in init && init.signal instanceof AbortSignal)
+
+    // Act
+    context.mock.timers.tick(DEADLINE - NOW + 1)
+
+    // Assert
+    assert.deepEqual(result, { kind: 'file', byteLength: FILE_TEXT.length })
+    assert.equal(init.signal.aborted, false)
   })
 
   it('should stop its wait for credit when its deadline timer runs out', async (context) => {

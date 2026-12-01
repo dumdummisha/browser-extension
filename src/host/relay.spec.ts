@@ -812,6 +812,78 @@ const serverEnds = (relay: IRelay): IQueue<Socket> => {
   return sockets
 }
 
+// Resolves once the relay's end of a connection has been sent a whole line, which the relay has then handled.
+const lineReceived = (socket: Socket): Promise<void> =>
+  new Promise((resolve) => {
+    const onData = (chunk: Buffer | string): void => {
+      if (String(chunk).includes('\n')) {
+        socket.off('data', onData)
+        resolve()
+      }
+    }
+
+    socket.on('data', onData)
+  })
+
+describe('[host] Relay - a refusal while the client reads slowly', () => {
+  it('should send a refused client what its socket holds, then the diagnostic across two drains, then end', async (context) => {
+    // Arrange - a host hello longer than a socket holds fills the socket; the extension leg's state waits behind it
+    const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
+    const browserApp = `${'x'.repeat(FILE_CHUNK_BYTES)}.app`
+    const { server, input, frames } = await startTestRelay(context, socketPath, browserApp)
+    const relay: IRelay = { server, socketPath, input, extension: frames }
+    await relay.extension.next()
+    fromExtension(relay, EXTENSION_HELLO)
+    const ends = serverEnds(relay)
+    const refused: IClient = { socket: createConnection(socketPath), inbox: createQueue<unknown>() }
+    refused.socket.pause()
+    refused.socket.setEncoding('utf8')
+    refused.socket.on('data', createLineReader(refused.inbox.put))
+    const closed = closeOf(refused)
+    const relayEnd = await ends.next()
+    const handled = lineReceived(relayEnd)
+    const componentVersion = 'v'.repeat(FILE_CHUNK_BYTES)
+    const host = {
+      type: 'hello',
+      role: 'host',
+      protocolRevision: PROTOCOL_REVISION,
+      componentVersion: HOST_VERSION,
+      browserApp,
+    }
+
+    // Act - a hello of revision 2 whose diagnostic, naming its long version, fills the socket again
+    send(refused, { type: 'hello', role: 'client', protocolRevision: 2, componentVersion })
+    await handled
+    fromExtension(relay, eventAt('1700000001.000100'))
+    refused.socket.resume()
+    await closed
+
+    // Assert - the hello it held, the diagnostic, and nothing queued or later
+    assert.deepEqual(
+      [await refused.inbox.next(), await refused.inbox.next()],
+      [
+        host,
+        hostDiagnostic(
+          'revision-mismatch',
+          'host-client',
+          { role: 'client', protocolRevision: 2, componentVersion },
+          'restart-browser-and-app'
+        ),
+      ]
+    )
+
+    assert.equal(refused.inbox.size(), 0)
+    const other: IClient = { socket: createConnection(socketPath), inbox: createQueue<unknown>() }
+    other.socket.setEncoding('utf8')
+    other.socket.on('data', createLineReader(other.inbox.put))
+    assert.deepEqual(await other.inbox.next(), host)
+    send(other, CLIENT_HELLO)
+    assert.deepEqual(await other.inbox.next(), { type: 'extension-leg', state: 'ready' })
+    await roundTrip(relay, other)
+    other.socket.destroy()
+  })
+})
+
 describe('[host] Relay - a client that half-closes', () => {
   it('should deliver the replies a slow client was already given, in order, then end, cancelling what is pending', async (context) => {
     // Arrange - a large reply fills the socket, a second waits in the queue, and a third request is still pending

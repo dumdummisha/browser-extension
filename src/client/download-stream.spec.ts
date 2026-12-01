@@ -245,6 +245,58 @@ describe('[client] Download stream - parts and acks', () => {
     assert.deepEqual(download.connection.sent, [ack(0)])
   })
 
+  it('should keep a full final part, one byte read, buffered across the terminal success and deliver the rest', async (context) => {
+    // Arrange
+    const download = begin(context)
+    sendPart(download, 0, counting(FILE_CHUNK_BYTES))
+    const stream = await download.handedOut
+    await until(() => stream.readableLength === FILE_CHUNK_BYTES)
+    const first = readBytes(stream, 1)
+    await until(() => download.connection.sent.length === 1)
+    const buffered = stream.readableLength
+
+    // Act
+    succeed(download, FILE_CHUNK_BYTES)
+    await settled()
+    const rest = await buffer(stream)
+
+    // Assert
+    assert.deepEqual(download.connection.sent, [ack(0)])
+    assert.equal(buffered, FILE_CHUNK_BYTES - 1)
+    assert.deepEqual(Buffer.concat([first ?? Buffer.alloc(0), rest]), counting(FILE_CHUNK_BYTES))
+  })
+
+  it('should keep a part and the error that follows it at once, before the stream is taken, for a later reader', async (context) => {
+    // Arrange
+    const failed = begin(context)
+    const tooLarge = begin(context)
+
+    // Act - each part and its terminal reply come in one stretch, before anyone awaits the stream
+    sendPart(failed, 0, counting(FILE_CHUNK_BYTES))
+    reply(failed, { error: 'The caller gave up after 524288 bytes of the file had arrived' })
+    sendPart(tooLarge, 0, counting(FILE_CHUNK_BYTES))
+
+    reply(tooLarge, {
+      result: {
+        ok: false,
+        failure: 'file-too-large',
+        limitBytes: FILE_DOWNLOAD_MAX_BYTES,
+        receivedBytes: FILE_DOWNLOAD_MAX_BYTES + 1,
+      },
+    })
+
+    const streams = [await failed.handedOut, await tooLarge.handedOut]
+    await Promise.all(streams.map(errorOf))
+
+    // Assert
+    await assert.rejects(buffer(streams[0] ?? assert.fail('No stream')), {
+      name: 'BridgeError',
+      message: 'The extension failed slackDownload: The caller gave up after 524288 bytes of the file had arrived',
+    })
+
+    await assert.rejects(buffer(streams[1] ?? assert.fail('No stream')), (error) => error instanceof FileTooLargeError)
+  })
+
   it('should keep a short final part left unread across the terminal success, and deliver it whole later', async (context) => {
     // Arrange - the consumer reads the full first part, then nothing until the download succeeded
     const download = begin(context)

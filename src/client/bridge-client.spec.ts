@@ -16,6 +16,7 @@ import {
   startTestRelay,
 } from '../host/testing.js'
 import { temporaryDirectory } from '../module/testing.js'
+import { TIMER_MAX_DELAY_MS } from '../protocol/deadline-timer.js'
 import type { BridgeEvent } from '../protocol/events.js'
 import { createLineReader, encodeFrame, encodeLine } from '../protocol/framing.js'
 import { type ClientMessage, PROTOCOL_REVISION } from '../protocol/messages.js'
@@ -46,6 +47,8 @@ interface IRejectedEvent {
 interface IExtensionEnd {
   readonly input: PassThrough
   readonly next: () => Promise<unknown>
+  // How many frames came that nobody took yet.
+  readonly size: () => number
 }
 
 const eventAt = (ts: string): BridgeEvent => {
@@ -68,7 +71,7 @@ const openRelay = async (
   const hello = await frames.next()
   assert.ok(typeof hello === 'object' && hello !== null && 'type' in hello && hello.type === 'hello')
 
-  return { input, next: frames.next }
+  return { input, next: frames.next, size: frames.size }
 }
 
 const tempSocketPath = async (context: TestContext): Promise<string> =>
@@ -471,6 +474,8 @@ const diagnosticOf = async (rejecting: Promise<unknown>): Promise<unknown> => {
 
 const FILE_URL = 'https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/notes.txt'
 
+const settledNow = (): boolean => true
+
 // Bytes whose values count up, so their order shows.
 const counting = (length: number, from = 0): Buffer => Buffer.from(Array.from({ length }, (_, at) => (from + at) % 251))
 
@@ -850,6 +855,38 @@ describe('[client] Bridge client - handshake', () => {
 
     // Assert
     assert.deepEqual(diagnostic, clientDiagnostic('malformed-hello', 'host-client', {}, 'versions-unchecked'))
+  })
+
+  it('should wait past the longest timer delay for a handshake and a reply, failing only at a timeout beyond it', async (context) => {
+    // Arrange - a silent host, and a relay whose extension said hello, each with a client of a timeout past the delay
+    const timeoutMs = TIMER_MAX_DELAY_MS + 1000
+    const silentPath = await tempSocketPath(context)
+    await startFakeRelay(context, silentPath, () => undefined)
+    const readyPath = await tempSocketPath(context)
+    const extension = await openRelay(context, readyPath, null)
+    fromExtension(extension, EXTENSION_HELLO)
+    context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+    const silent = createClient(context, silentPath, timeoutMs).client
+    const ready = createClient(context, readyPath, timeoutMs).client
+    const unanswered = diagnosticOf(silent.tab('closeTab', { tabId: 4 }))
+    const late = ready.tab('closeTab', { tabId: 4 })
+    const timedOut = assert.rejects(late, { message: `The extension did not answer closeTab within ${timeoutMs}ms` })
+    await extension.next()
+
+    // Act
+    context.mock.timers.tick(TIMER_MAX_DELAY_MS)
+    await drained()
+    const isSettled = async (call: Promise<unknown>): Promise<boolean> =>
+      Promise.race([call.then(settledNow, settledNow), drained().then(() => false)])
+
+    const atFirstWake = [await isSettled(unanswered), await isSettled(late), extension.size()]
+    context.mock.timers.tick(1000)
+
+    // Assert
+    assert.deepEqual(atFirstWake, [false, false, 0])
+    assert.deepEqual(await unanswered, clientDiagnostic('missing-hello', 'host-client', {}, 'versions-unchecked'))
+    await timedOut
+    assert.deepEqual(await extension.next(), { type: 'cancel', id: 1 })
   })
 
   it('should fail with missing-hello once its deadline passes with the host silent, and close the connection', async (context) => {

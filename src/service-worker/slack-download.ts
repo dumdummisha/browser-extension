@@ -1,3 +1,4 @@
+import { armDeadline } from '../protocol/deadline-timer.js'
 import { FILE_CHUNK_BYTES, FILE_DOWNLOAD_MAX_BYTES } from '../protocol/slack.js'
 import type { IAbandonment, IPartChannel } from './bridge-requests.js'
 
@@ -305,7 +306,7 @@ export const fetchSlackFile = async (
   }
 
   const local = new AbortController()
-  const timer = setTimeout(() => local.abort(DEADLINE), deadline - Date.now())
+  const clearDeadline = armDeadline(deadline, () => local.abort(DEADLINE))
   const onAbandon = (): void => local.abort(ABANDONED)
   signal.addEventListener('abort', onAbandon, { once: true })
 
@@ -343,7 +344,7 @@ export const fetchSlackFile = async (
     const isFile = outcome?.kind === 'file'
 
     try {
-      clearTimeout(timer)
+      clearDeadline()
       signal.removeEventListener('abort', onAbandon)
 
       if (!isFile) {

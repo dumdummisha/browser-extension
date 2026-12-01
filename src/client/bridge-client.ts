@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { COMPONENT_VERSION } from '../host/component-version.js'
+import { armDeadline } from '../protocol/deadline-timer.js'
 import { type BridgeEvent, type BridgePlatform, platformOf } from '../protocol/events.js'
 import type { ConnectionState } from '../protocol/handshake.js'
 import type { BridgeIncompatible, RelayMessage } from '../protocol/messages.js'
@@ -202,7 +203,7 @@ export class BridgeClient {
       }
 
       this.nextId += 1
-      download.start(deadline - Date.now())
+      download.start(deadline)
     })
   }
 
@@ -289,8 +290,6 @@ export class BridgeClient {
         return
       }
 
-      const remainingMs = deadline - Date.now()
-
       const id = this.nextId
 
       try {
@@ -312,20 +311,20 @@ export class BridgeClient {
 
       const abandon = (): void => {
         connection.calls.delete(id)
-        clearTimeout(timer)
+        clearDeadline()
         cancel()
         reject(new BridgeError(`The caller abandoned ${method}`))
       }
 
-      const timer = setTimeout(() => {
+      const clearDeadline = armDeadline(deadline, () => {
         connection.calls.delete(id)
         signal?.removeEventListener('abort', abandon)
         cancel()
         reject(new BridgeError(`The extension did not answer ${method} within ${this.options.requestTimeoutMs}ms`))
-      }, remainingMs)
+      })
 
       const release = (): void => {
-        clearTimeout(timer)
+        clearDeadline()
         signal?.removeEventListener('abort', abandon)
       }
 

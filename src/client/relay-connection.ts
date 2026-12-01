@@ -1,4 +1,5 @@
 import { createConnection, type Socket } from 'node:net'
+import { armDeadline } from '../protocol/deadline-timer.js'
 import { createLineReader, encodeLine } from '../protocol/framing.js'
 import {
   type ConnectionState,
@@ -172,7 +173,7 @@ export class RelayConnection {
 
     return new Promise((resolve, reject) => {
       const settle = (): void => {
-        clearTimeout(timer)
+        clearDeadline()
         signal?.removeEventListener('abort', abandon)
         this.waiters.delete(waiter)
       }
@@ -193,12 +194,12 @@ export class RelayConnection {
         this.closeIfUnwaited()
       }
 
-      const timer = setTimeout(() => {
+      const clearDeadline = armDeadline(deadline, () => {
         const diagnostic = this.missingHello()
         waiter.fail(new BridgeIncompatibleError(diagnostic))
         this.events.onIncompatible(diagnostic)
         this.closeIfUnwaited()
-      }, deadline - Date.now())
+      })
 
       this.waiters.add(waiter)
       signal?.addEventListener('abort', abandon, { once: true })

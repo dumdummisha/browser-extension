@@ -3,6 +3,7 @@ import { type Readable, Writable } from 'node:stream'
 import { buffer } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
 import { describe, it, type TestContext } from 'node:test'
+import { TIMER_MAX_DELAY_MS } from '../protocol/deadline-timer.js'
 import type { ConnectionState } from '../protocol/handshake.js'
 import type { ClientMessage } from '../protocol/messages.js'
 import { FILE_CHUNK_BYTES, FILE_DOWNLOAD_MAX_BYTES } from '../protocol/slack.js'
@@ -13,6 +14,7 @@ import { BridgeError, type IPendingCall } from './relay-connection.js'
 // side is played by the test, which hands the call its parts and its terminal reply as the client's receive does.
 
 const ID = 7
+const NOW = 1_794_900_000_000
 // The client's request timeout in these tests, which the mocked clock runs out.
 const TIMEOUT_MS = 5000
 
@@ -53,10 +55,14 @@ const clocked = new WeakSet<TestContext>()
 // A download whose request went out, with the clock the test's, under limitBytes unless given another.
 const begin = (
   context: TestContext,
-  { limitBytes = FILE_DOWNLOAD_MAX_BYTES, signal }: { limitBytes?: number; signal?: AbortSignal } = {}
+  {
+    limitBytes = FILE_DOWNLOAD_MAX_BYTES,
+    signal,
+    timeoutMs = TIMEOUT_MS,
+  }: { limitBytes?: number; signal?: AbortSignal; timeoutMs?: number } = {}
 ): IDownload => {
   if (!clocked.has(context)) {
-    context.mock.timers.enable({ apis: ['setTimeout'] })
+    context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW })
     clocked.add(context)
   }
 
@@ -66,13 +72,13 @@ const begin = (
     connection,
     id: ID,
     limitBytes,
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs,
     signal,
     resolve,
     reject,
   })
   connection.calls.set(ID, download.call)
-  download.start(TIMEOUT_MS)
+  download.start(Date.now() + timeoutMs)
 
   return { connection, call: download.call, handedOut: promise }
 }
@@ -417,6 +423,28 @@ describe('[client] Download stream - failures', () => {
     assert.ok(error instanceof BridgeError)
     assert.equal(error.message, `The extension did not answer slackDownload within ${TIMEOUT_MS}ms`)
     assert.deepEqual([before.connection.sent, after.connection.sent], [[CANCEL], [CANCEL]])
+  })
+
+  it('should neither cancel nor fail at the longest timer delay, only at a timeout beyond it', async (context) => {
+    // Arrange
+    const timeoutMs = TIMER_MAX_DELAY_MS + 1000
+    const download = begin(context, { timeoutMs })
+    sendPart(download, 0, counting(FILE_CHUNK_BYTES))
+    const stream = await download.handedOut
+    const closed = errorOf(stream)
+
+    // Act
+    context.mock.timers.tick(TIMER_MAX_DELAY_MS)
+    await settled()
+    const atFirstWake = [...download.connection.sent, stream.destroyed]
+    context.mock.timers.tick(1000)
+
+    // Assert
+    assert.deepEqual(atFirstWake, [false])
+    const error = await closed
+    assert.ok(error instanceof BridgeError)
+    assert.equal(error.message, `The extension did not answer slackDownload within ${timeoutMs}ms`)
+    assert.deepEqual(download.connection.sent, [CANCEL])
   })
 
   it("should cancel and fail when the caller's signal aborts, once", async (context) => {

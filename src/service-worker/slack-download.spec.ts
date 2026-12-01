@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it, type TestContext } from 'node:test'
+import { TIMER_MAX_DELAY_MS } from '../protocol/deadline-timer.js'
 import { FILE_CHUNK_BYTES, FILE_DOWNLOAD_MAX_BYTES, FILE_DOWNLOAD_MAX_PARTS } from '../protocol/slack.js'
 import { type IPartChannel, PartCredit } from './bridge-requests.js'
 import { fetchSlackFile, type SlackDownloadResult } from './slack-download.js'
@@ -670,6 +671,33 @@ describe('[service-worker] Slack download - callers that gave up', () => {
     })
 
     assert.deepEqual([body.reads, body.cancels], [1, 1])
+  })
+
+  it('should keep waiting for credit past the longest timer delay, and stop only at a deadline beyond it', async (context) => {
+    // Arrange
+    atNow(context)
+    const deadline = NOW + TIMER_MAX_DELAY_MS + 60_000
+    const body = new FakeBody([FULL_READ, 'end'])
+    answeredWith(context, body)
+    const { channel, sent } = partsOf(new PartCredit(), false)
+    const download = fetchSlackFile(FILE_URL, { deadline, signal: new AbortController().signal }, channel)
+    await until(() => sent.length === 1)
+
+    // Act
+    context.mock.timers.tick(TIMER_MAX_DELAY_MS)
+    await settled()
+    const atFirstWake = await Promise.race([download.then(() => true), settled().then(() => false)])
+    context.mock.timers.tick(60_000)
+
+    // Assert
+    assert.equal(atFirstWake, false)
+
+    assert.deepEqual(await download, {
+      kind: 'failed',
+      failure: 'transfer-deadline-passed',
+      status: null,
+      receivedBytes: FILE_CHUNK_BYTES,
+    })
   })
 
   it('should stop its wait for credit when its deadline timer runs out', async (context) => {

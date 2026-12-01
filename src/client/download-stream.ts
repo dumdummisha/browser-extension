@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream'
+import { armDeadline } from '../protocol/deadline-timer.js'
 import type { RelayMessage } from '../protocol/messages.js'
 import { DownloadResultSchema, FILE_CHUNK_BYTES } from '../protocol/slack.js'
 import { BridgeError, type IPendingCall, type RelayConnection } from './relay-connection.js'
@@ -57,7 +58,7 @@ export class DownloadStream {
   private isAfterShortPart = false
   private owed: number | null = null
   private isHandedOut = false
-  private timer: NodeJS.Timeout | undefined
+  private clearDeadline: () => void = () => undefined
   private readonly stream: Readable
 
   constructor(private readonly download: IDownloadCall) {
@@ -83,13 +84,14 @@ export class DownloadStream {
     }
   }
 
-  // Starts the download's clock and listens to its caller, once its request went out.
-  public start(remainingMs: number): void {
+  // Starts the download's clock, running out at deadline (milliseconds since the epoch), and listens to its caller,
+  // once its request went out.
+  public start(deadline: number): void {
     const { signal, timeoutMs } = this.download
 
-    this.timer = setTimeout(() => {
+    this.clearDeadline = armDeadline(deadline, () => {
       this.fail(new BridgeError(`The extension did not answer slackDownload within ${timeoutMs}ms`), true)
-    }, remainingMs)
+    })
 
     signal?.addEventListener('abort', this.onAbort, { once: true })
   }
@@ -275,7 +277,7 @@ export class DownloadStream {
   private release(): void {
     const { connection, id, signal } = this.download
 
-    clearTimeout(this.timer)
+    this.clearDeadline()
     signal?.removeEventListener('abort', this.onAbort)
     connection.calls.delete(id)
   }

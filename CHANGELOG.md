@@ -4,6 +4,10 @@ Changes that matter to someone who runs or builds on Misha Browser. The format f
 
 ## Unreleased
 
+### Changed
+
+- **Downloads are limited and stream in parts:** a private Slack file is limited to `FILE_DOWNLOAD_MAX_BYTES` decoded bytes; a larger body stops at the first read past the limit with the limit and the bytes received. The file comes as a stream acknowledged part by part when it asks for more, so a stream left unread pauses the download, and a cancel, a disconnect or the deadline stops the service worker's fetch. One deadline covers the whole download, its delivery included. A stream that errors after some parts has delivered a prefix, not a file. The extension no longer keeps downloaded files: `slackDownloadChunk` is gone. Every request that times out now sends a cancel.
+
 ### Fixed
 
 - **Private Slack files that a Slack page may not read:** the service worker now fetches a file's download itself, with the browser's cookies, instead of the Slack page. Slack answers some files without the CORS headers a page's cross-origin read needs, so their downloads failed as "Slack could not be reached for the file". The download still runs only while a Slack tab is signed in as the account, at the same pace, and takes the bytes only from `https://files.slack.com`. Reload the extension; open Slack tabs need no reload.
@@ -12,6 +16,7 @@ Changes that matter to someone who runs or builds on Misha Browser. The format f
 
 ### Upgrading
 
+- **To protocol revision 3:** update the app (with its native host and client) and the extension together, then restart the browser. Until both speak 3, the bridge refuses every message on that leg, events and browser commands included, with the badge and the recovery text naming which side to update.
 - **Across a protocol revision, or from a build before versioned hellos:** run `pnpm run install-host` again and reload the extension, which restarts its native host. The extension, the native host and the client talk only when they speak the same protocol revision.
 - **From a build before commit `51b179f`, whose observer predates sequenced frames:** reload the extension, then reload each open Slack tab once. The tab's page still runs the old observer, which the new relay cannot read.
 - **From a build whose observer does not keep the client's query:** reload each open Slack tab once. Until then the tab keeps capturing and downloads keep working, but its Slack calls fail with a message to reload it.

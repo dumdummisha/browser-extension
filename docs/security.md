@@ -36,7 +36,7 @@ A password field comes back only as filled, empty or its length, while the exten
 
 ## What stays in memory
 
-The service worker keeps some data in memory across requests: each tab's unredacted page outline from before its last click, drag, key press, option pick, or submitting or focused typing, until another of those replaces it (navigating and scrolling do not), the tab closing or the worker stopping, and a Slack file transfer until it completes or the worker stops. An open native host connection keeps the worker running, so that can last as long as the browser runs.
+The service worker keeps some data in memory across requests: each tab's unredacted page outline from before its last click, drag, key press, option pick, or submitting or focused typing, until another of those replaces it (navigating and scrolling do not), the tab closing or the worker stopping, and an upload's chunks until the app prepares the upload or the worker stops. A download holds, while it runs, one part being filled, the unread rest of the last network read and the part being sent, and releases them when the download ends, is cancelled, passes its deadline or loses its connection. An open native host connection keeps the worker running, so that can last as long as the browser runs.
 
 ## The Slack transport
 
@@ -50,7 +50,7 @@ A download is fetched by the service worker itself, not by the Slack page, and o
 
 Requests go out one at a time per workspace, downloads included, a random 0.5 to 2 seconds after the previous one ended, unless its result showed that it sent nothing (its tab was signed in as another account, or it failed before its fetch); one whose answer was lost or did not read counts as sent and is not sent again.
 
-The send boundary is the moment a command is handed to the page, or a download starts in the service worker: the extension checks right before it that the caller has not cancelled and its deadline has not passed, and the page checks the account and the deadline once more right before its fetch. For a download, the page checks the account and its session, and the service worker the deadline, right before the service worker's fetch. A cancel that arrives after the hand-off is too late, as one after a fetch started would be.
+The send boundary is the moment a command is handed to the page, or a download starts in the service worker: the extension checks right before it that the caller has not cancelled and its deadline has not passed, and the page checks the account and the deadline once more right before its fetch. For a download, the page checks the account and its session, and the service worker the deadline, right before the service worker's fetch. A cancel that arrives after the hand-off is too late for a Web API call or an upload, as one after a fetch started would be. A download differs: its cancel, its deadline or the loss of its connection stops the service worker's fetch at any point, and a download stops at the first read past `FILE_DOWNLOAD_MAX_BYTES`.
 
 ## The event queue
 

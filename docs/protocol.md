@@ -18,7 +18,15 @@ A leg that cannot agree carries no traffic. That covers another revision, a hell
 - Events the extension keeps in durable storage and forwards again until the app acknowledges them.
 - Signed-in identity and capture health, reported apart.
 - An allowlist of Slack Web API methods.
-- Private file downloads and uploads in chunks under Chrome's 1 MB limit, with an upload's Slack file id known before the file is shared.
+- Private file downloads as one request whose reply streams in parts, with at most one part waiting for the client's acknowledgement; the terminal reply carries the file's length or a too-large refusal with the limit and the bytes received. Uploads go in chunks under Chrome's 1 MB limit, with an upload's Slack file id known before the file is shared.
+
+## Downloads
+
+A download is limited to `FILE_DOWNLOAD_MAX_BYTES` decoded bytes. The extension counts the body as it reads it and stops at the first read that would pass the limit; no byte past it is sent. Parts are numbered from 0, each `FILE_CHUNK_BYTES` long except the last. The extension sends the next part only after the client acknowledges the previous one, and the client acknowledges a part when its stream asks for more data, which happens when the stream's buffer is below its high-water mark. A stream left unread after a full part therefore pauses the download; a file that fits in one short part can complete unread and waits in the stream. The terminal reply follows the last part's acknowledgement.
+
+One deadline covers the whole download: waiting for the connection and for the workspace's turn, the eligibility check, the fetch, the parts' delivery and any time the consumer leaves the stream unread. When it passes, the caller cancels or the connection drops, the fetch stops. A file under the limit can still time out, and a timeout says nothing about its size.
+
+A caller must read the returned stream to its end or destroy it. Only the end of the stream means a complete file; a stream that errors after some parts has delivered a prefix, which the caller must discard (a file written as parts arrive must be removed, and its path published only after the end). Schema-invalid traffic closes the connection; a valid frame out of sequence fails only its download.
 
 ## The Slack transport in the page
 

@@ -910,7 +910,7 @@ const FolderManifestSchema = z.looseObject({ version: z.string() })
 const ReloadedForSchema = z.looseObject({ [RELOADED_FOR_KEY]: z.string().optional() })
 
 // The version in the extension's folder, read from its manifest.json on disk: chrome.runtime.getManifest() answers the
-// manifest the browser loaded, which an update of the folder leaves as it was until the browser restarts.
+// manifest the browser loaded the extension with, not the file.
 const readFolderManifest = async (): Promise<FolderManifestRead> => {
   try {
     const response = await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' })

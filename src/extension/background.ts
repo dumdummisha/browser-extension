@@ -654,8 +654,9 @@ const assertEligible = async (account: SlackAccount): Promise<void> => {
 // for it (assertEligible): when the turn starts, so a download no tab would make waits no gap, and again right before
 // the fetch, after the gap, where the page that ran a download used to check its account and session. A download for
 // an account no longer eligible, or whose caller gave up or whose deadline passed before the fetch, sends nothing. The
-// turn lasts until the file's last part was acknowledged or the download stopped. The fetch, the body's read and the
-// wait for credit stop at the deadline; the eligibility checks before them are not interrupted by it.
+// turn lasts until the download helper settles, the last part's acknowledgement and the read that finds
+// the body's end included. The fetch, the body's read and the wait for credit stop at the deadline; the
+// eligibility checks before them are not interrupted by it.
 const downloadFromSlack = (
   account: SlackAccount,
   url: string,

@@ -45,11 +45,12 @@ type DownloadState = 'awaiting-first' | 'streaming' | 'succeeded' | 'failed'
 // A download's reply as a stream (protocol messages.ts reply-part): the stream is handed out with part 0, or already
 // ended for an empty file, and each part is acknowledged when the stream next asks for data after it was pushed, so the
 // extension sends no part the stream has no room for. A consumer that keeps the stream's high-water mark at one part
-// holds about one part buffered and one in flight. The terminal reply ends the stream after every pushed byte, which
+// holds about one part buffered and one in flight. A terminal success ends the stream after every pushed byte, which
 // stays readable. A failure before the hand-out rejects download(); after it, it destroys the stream, which keeps the
 // error for a consumer that reads later. Traffic that reads but breaks the download's sequence fails this download
-// alone and cancels it at the extension, as a timeout, the caller's signal or the consumer's destroy does; the
-// download's bookkeeping is released exactly once, when it settles.
+// alone and cancels it at the extension, as a timeout, the caller's signal or the consumer's destroy does. The
+// download's bookkeeping (its timer, its caller's listener and its call record) is released when it settles; the
+// release is idempotent, since the client's receive releases a replied call before handing it the reply.
 export class DownloadStream {
   public readonly call: IPendingCall
   private state: DownloadState = 'awaiting-first'

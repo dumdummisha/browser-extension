@@ -7,12 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { temporaryDirectory } from '../module/testing.js'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
-import {
-  builtManifest,
-  chromeVersionProblem,
-  MANIFEST_DESCRIPTION_MAX_LENGTH,
-  packStoreArchive,
-} from './store-archive.js'
+import { builtManifest, MANIFEST_DESCRIPTION_MAX_LENGTH, packStoreArchive } from './store-archive.js'
 
 const REPOSITORY_ROOT = new URL('../../', import.meta.url)
 const EXTENSION_DIR = fileURLToPath(new URL('dist/extension', REPOSITORY_ROOT))
@@ -153,25 +148,5 @@ describe('[store] Store archive - manifest', () => {
     assert.throws(() => builtManifest({ ...SOURCE_MANIFEST, version: '1.2.3' }, { version: '1.2.3' }), {
       name: 'ZodError',
     })
-  })
-
-  it("should take only versions Chrome's manifest accepts", () => {
-    // Act
-    const problems = ['1', '0.1.0', '1.2.3.65535', '1.2.3.4.5', '01.2', '1.65536', '0.0.0', '1.0.0-beta', '1..2'].map(
-      chromeVersionProblem
-    )
-
-    // Assert
-    assert.deepEqual(problems, [
-      null,
-      null,
-      null,
-      '1.2.3.4.5 has more than 4 parts',
-      '01.2 is not dot-separated integers from 0 to 65535 without leading zeros',
-      '1.65536 is not dot-separated integers from 0 to 65535 without leading zeros',
-      '0.0.0 is all zeros',
-      '1.0.0-beta is not dot-separated integers from 0 to 65535 without leading zeros',
-      '1..2 is not dot-separated integers from 0 to 65535 without leading zeros',
-    ])
   })
 })

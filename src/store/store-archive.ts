@@ -3,16 +3,13 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
+import { chromeVersionProblem } from '../protocol/chrome-version.js'
 
 // The extension's built manifest and its Chrome Web Store archive (scripts/build-extension.js). The package.json
 // version is the one version: the build writes it into the manifest, and the source manifest names none.
 
-// Chrome's manifest contract: a description of at most 132 characters, and a version of one to four dot-separated
-// integers, each from 0 to 65535, without leading zeros and not all zero.
+// Chrome's manifest contract: a description of at most 132 characters, and a version Chrome accepts (chrome-version.ts).
 export const MANIFEST_DESCRIPTION_MAX_LENGTH = 132
-const VERSION_PARTS_MAX = 4
-const VERSION_PART_MAX = 65_535
-const VERSION_PART = /^(?:0|[1-9]\d*)$/u
 
 const SourceManifestSchema = z.looseObject({
   description: z.string(),
@@ -37,20 +34,6 @@ const PackageSchema = z.object({ version: z.string() })
 const JsonObjectSchema = z.record(z.string(), z.unknown())
 
 type Manifest = Readonly<Record<string, unknown>>
-
-// What makes version no Chrome manifest version, or null when it is one.
-export const chromeVersionProblem = (version: string): string | null => {
-  const parts = version.split('.')
-  if (parts.length > VERSION_PARTS_MAX) {
-    return `${version} has more than ${VERSION_PARTS_MAX} parts`
-  }
-
-  if (!parts.every((part) => VERSION_PART.test(part) && Number(part) <= VERSION_PART_MAX)) {
-    return `${version} is not dot-separated integers from 0 to ${VERSION_PART_MAX} without leading zeros`
-  }
-
-  return parts.every((part) => part === '0') ? `${version} is all zeros` : null
-}
 
 // The manifest the build writes: the source manifest with the version of packageJson, the parsed package.json.
 export const builtManifest = (source: unknown, packageJson: unknown): Manifest & { readonly version: string } => {

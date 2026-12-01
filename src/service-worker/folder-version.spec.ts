@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { folderVersionDecision } from './folder-version.js'
+import { folderManifestRead, folderVersionDecision } from './folder-version.js'
 
 const COMPILED = '0.2.0'
 
@@ -42,5 +42,41 @@ describe('[service-worker] Folder version - decision', () => {
 
     // Assert
     assert.deepEqual(decision, { kind: 'unreadable', reason: 'Unexpected end of JSON input' })
+  })
+})
+
+describe('[service-worker] Folder version - manifest read', () => {
+  it('should read the version of a manifest that names a Chrome version', () => {
+    // Act
+    const read = folderManifestRead({ manifest_version: 3, version: '0.3.0' })
+
+    // Assert
+    assert.deepEqual(read, { kind: 'read', version: '0.3.0' })
+  })
+
+  it('should take a manifest whose version Chrome would refuse for one it could not read', () => {
+    // Act
+    const reads = ['', 'not-a-version'].map((version) => folderManifestRead({ version }))
+
+    // Assert
+    assert.deepEqual(reads, [
+      {
+        kind: 'failed',
+        reason: "The folder manifest's version  is not dot-separated integers from 0 to 65535 without leading zeros",
+      },
+      {
+        kind: 'failed',
+        reason:
+          "The folder manifest's version not-a-version is not dot-separated integers from 0 to 65535 without leading zeros",
+      },
+    ])
+  })
+
+  it('should take a manifest with no version for one it could not read', () => {
+    // Act
+    const read = folderManifestRead({ name: 'Misha Browser' })
+
+    // Assert
+    assert.equal(read.kind, 'failed')
   })
 })

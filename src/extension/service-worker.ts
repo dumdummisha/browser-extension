@@ -25,7 +25,13 @@ import {
 import type { BridgeStatus } from '../protocol/status.js'
 import { borrowedQueryString, freshRequestId } from '../service-worker/borrowed-query.js'
 import { answerRequest, type IAbandonment, type IPartChannel, PartCredit } from '../service-worker/bridge-requests.js'
-import { type FolderManifestRead, folderVersionDecision } from '../service-worker/folder-version.js'
+import {
+  FOLDER_CHECK_TIMEOUT_MS,
+  type FolderManifestRead,
+  folderManifestRead,
+  type FolderVersionDecision,
+  folderVersionDecision,
+} from '../service-worker/folder-version.js'
 import { Forwarder } from '../service-worker/forwarder.js'
 import { HostHandshake } from '../service-worker/host-handshake.js'
 import {
@@ -36,7 +42,7 @@ import {
 } from '../service-worker/observed-message.js'
 import { openPendingQueue, PendingQueueWriter } from '../service-worker/pending-queue-writer.js'
 import { attachRelay, type IRelayScripting, probeRelay, RelayProbeSchema } from '../service-worker/relay-attachment.js'
-import { readReloadedFor, writeReloadedFor } from '../service-worker/reload-record.js'
+import { decideInRecord, openReloadRecord } from '../service-worker/reload-record.js'
 import { type PacedSend, paceGapMs, RequestPace } from '../service-worker/request-pace.js'
 import { serially } from '../service-worker/serially.js'
 import { type ISlackPage, SlackClientObserver } from '../service-worker/slack-client-observer.js'
@@ -907,33 +913,29 @@ const showIncompatibility = (diagnostic: BridgeIncompatible | null): void => {
   void chrome.action.setTitle({ title: diagnostic === null ? name : `${name}: ${incompatibilityMessage(diagnostic)}` })
 }
 
-const FolderManifestSchema = z.looseObject({ version: z.string() })
-
 // The version in the extension's folder, read from its manifest.json on disk: chrome.runtime.getManifest() answers the
-// manifest the browser loaded the extension with, not the file.
-const readFolderManifest = async (): Promise<FolderManifestRead> => {
+// manifest the browser loaded the extension with, not the file. An abandoned check (signal) aborts the fetch.
+const readFolderManifest = async (signal: AbortSignal): Promise<FolderManifestRead> => {
   try {
-    const response = await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' })
-    const { version } = FolderManifestSchema.parse(await response.json())
+    const response = await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store', signal })
 
-    return { kind: 'read', version }
+    return folderManifestRead(await response.json())
   } catch (error) {
+    signal.throwIfAborted()
+
     return { kind: 'failed', reason: error instanceof Error ? error.message : String(error) }
   }
 }
 
-// Resolves whether the worker reloads the extension because its folder holds another version than the one built into
-// it (folder-version.ts). A check that cannot decide rejects with the reason, and the worker goes on as it is.
-const checkFolderVersion = async (): Promise<boolean> => {
-  const [folder, reloadedFor] = await Promise.all([readFolderManifest(), readReloadedFor(indexedDB)])
-  const decision = folderVersionDecision(EXTENSION_VERSION, folder, reloadedFor)
-
+// Acts on a decision: true once the worker reloads the extension, false when it goes on, and a rejection with the
+// reason when the check could not decide. An abandoned check (signal) never reloads.
+const actOn = (decision: FolderVersionDecision, signal: AbortSignal): boolean => {
   if (decision.kind === 'current') {
     return false
   }
 
   if (decision.kind === 'reload') {
-    await writeReloadedFor(indexedDB, decision.remember)
+    signal.throwIfAborted()
     chrome.runtime.reload()
 
     return true
@@ -942,9 +944,53 @@ const checkFolderVersion = async (): Promise<boolean> => {
   throw new Error(
     decision.kind === 'unreadable'
       ? `The service worker could not read its folder's manifest.json, so it did not check its version: ${decision.reason}`
-      : `The extension's folder holds version ${decision.folderVersion}, but its service worker still runs ` +
-          `${EXTENSION_VERSION} after reloading for it. Click Reload on the extension's card on the extensions page.`
+      : `The extension's folder holds version ${decision.folderVersion}, for which an automatic reload was already ` +
+          `attempted, but its service worker still runs ${EXTENSION_VERSION}. Click Reload on the extension's card on ` +
+          'the extensions page.'
   )
+}
+
+// Resolves whether the worker reloads the extension because its folder holds another version than the one built into
+// it (folder-version.ts). The reload record is opened only when the versions differ, and asked in one transaction
+// (reload-record.ts). A check that cannot decide rejects with the reason, and the worker goes on as it is.
+const checkFolderVersion = async (signal: AbortSignal): Promise<boolean> => {
+  const folder = await readFolderManifest(signal)
+  // Without the record, a reload decision only says that the versions differ.
+  const unrecorded = folderVersionDecision(EXTENSION_VERSION, folder, null)
+  if (unrecorded.kind !== 'reload') {
+    return actOn(unrecorded, signal)
+  }
+
+  const database = await openReloadRecord(indexedDB, signal)
+
+  try {
+    const decide = (reloadedFor: string | null): FolderVersionDecision =>
+      folderVersionDecision(EXTENSION_VERSION, folder, reloadedFor)
+
+    return actOn(await decideInRecord(database, decide, signal), signal)
+  } finally {
+    database.close()
+  }
+}
+
+// Runs the start's version check within FOLDER_CHECK_TIMEOUT_MS: settles with the check, or rejects once the bound
+// passes, abandoning the check through its signal so nothing of it acts afterwards.
+const boundedFolderCheck = (): Promise<boolean> => {
+  const abandonment = new AbortController()
+  const timer = setTimeout(() => {
+    abandonment.abort(
+      new Error(
+        `The service worker's version check did not finish within ${FOLDER_CHECK_TIMEOUT_MS} ms, so it went on ` +
+          'without it'
+      )
+    )
+  }, FOLDER_CHECK_TIMEOUT_MS)
+
+  const abandoned = new Promise<never>((_resolve, reject) => {
+    abandonment.signal.addEventListener('abort', () => reject(abandonment.signal.reason), { once: true })
+  })
+
+  return Promise.race([checkFolderVersion(abandonment.signal), abandoned]).finally(() => clearTimeout(timer))
 }
 
 // The bridge, once the version check let the worker go on: the alarm reconnects only from then.
@@ -1096,7 +1142,7 @@ void relaysAttached.then((failures) => {
 // Before anything that needs the bridge, the worker checks that it runs the version in its folder. A check that could
 // not decide changes nothing: the worker opens the bridge and throws the reason on its own, so Chrome lists it with
 // the extension's errors.
-checkFolderVersion().then(
+boundedFolderCheck().then(
   (isReloading) => {
     if (!isReloading) {
       startBridge()

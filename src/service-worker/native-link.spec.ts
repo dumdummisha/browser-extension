@@ -4,24 +4,23 @@ import { IDBFactory } from 'fake-indexeddb'
 import type { BridgeEvent } from '../protocol/events.js'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import { slackEventKey } from '../protocol/slack.js'
+import { FOLDER_CHECK_TIMEOUT_MS } from './folder-version.js'
 import { openPendingQueue, PendingQueueWriter } from './pending-queue-writer.js'
-import {
-  openReloadRecord,
-  readReloadedFor,
-  RELOAD_RECORD_ID,
-  RELOAD_RECORD_STORE,
-  writeReloadedFor,
-} from './reload-record.js'
 import {
   BUILT_MANIFEST,
   chromeEvent,
+  countedOpenFactory,
   emit,
   fakeFolder,
   fakeWebRequest,
   HOST_HELLO,
   type IChromeEvent,
   type IFakeFolder,
+  type IStalledOpen,
+  seedReloadRecord,
   settled,
+  stalledOpenFactory,
+  storedReloadRecord,
   unhandledRejection,
 } from './testing.js'
 
@@ -124,16 +123,21 @@ const fakeChrome = (state: IFakeChrome): object => ({
   alarms: { create: () => Promise.resolve(), onAlarm: state.onAlarm },
 })
 
-// A worker of the test's own on folder, whose pending queue already holds EVENT, and whose IndexedDB holds what
-// arrange puts there. The worker is left with no listener attached when the test ends, so no redelivery timer outlives
-// it.
+// How a test sets a worker's IndexedDB up: what it puts there first, and the factory the worker opens it through.
+interface IWorkerStorage {
+  readonly arrange?: (factory: IDBFactory) => Promise<void>
+  readonly opened?: (factory: IDBFactory) => IDBFactory
+}
+
+// A worker of the test's own on folder, whose pending queue already holds EVENT, and whose IndexedDB the test sets up.
+// The worker is left with no listener attached when the test ends, so no redelivery timer outlives it.
 const loadWorker = async (
   context: TestContext,
   folder: IFakeFolder,
-  arrange: (factory: IDBFactory) => Promise<void> = () => Promise.resolve()
+  { arrange, opened }: IWorkerStorage = {}
 ): Promise<IFakeChrome> => {
   const factory = new IDBFactory()
-  await arrange(factory)
+  await arrange?.(factory)
 
   const seeding = new PendingQueueWriter(() => openPendingQueue(factory), {
     onRestored: () => undefined,
@@ -150,7 +154,7 @@ const loadWorker = async (
     factory,
     tabsAnswer: () => Promise.resolve([]),
   }
-  Object.defineProperty(globalThis, 'indexedDB', { value: factory, configurable: true })
+  Object.defineProperty(globalThis, 'indexedDB', { value: opened?.(factory) ?? factory, configurable: true })
   Object.defineProperty(globalThis, 'chrome', { value: fakeChrome(state), configurable: true })
   workers += 1
   await import(`../extension/service-worker.js?native-link=${workers}`)
@@ -203,13 +207,25 @@ const holdSnapshot = (state: IFakeChrome): { readonly queried: Promise<void>; re
 }
 
 describe('[service-worker] Native link - version check at start', () => {
-  it('should open its native port without reloading when its folder holds the built manifest', async (context) => {
+  it('should open its native port without reloading or opening its reload record when its folder holds the built manifest', async (context) => {
+    // Arrange
+    const watched: { record?: ReturnType<typeof countedOpenFactory> } = {}
+
     // Act - the built worker reads the built manifest: the version built into it is the manifest's
-    const state = await loadWorker(context, fakeFolder())
+    const state = await loadWorker(context, fakeFolder(), {
+      opened: (factory) => {
+        watched.record = countedOpenFactory(factory)
+
+        return watched.record.factory
+      },
+    })
     await until(() => state.ports.length > 0, 'The worker opened no native port')
 
     // Assert
-    assert.deepEqual([state.folder.reloads(), await readReloadedFor(state.factory)], [0, null])
+    assert.deepEqual(
+      [state.folder.reloads(), watched.record?.opens(), await storedReloadRecord(state.factory)],
+      [0, 0, null]
+    )
   })
 
   it('should reload once, remembering the folder version, and open no port when its folder holds another version', async (context) => {
@@ -221,26 +237,29 @@ describe('[service-worker] Native link - version check at start', () => {
 
     // Assert
     assert.deepEqual(
-      [state.folder.reloads(), await readReloadedFor(state.factory), state.ports.length],
-      [1, OTHER_VERSION, 0]
+      [state.folder.reloads(), await storedReloadRecord(state.factory), state.ports.length],
+      [1, { id: 'reloaded-for', folderVersion: OTHER_VERSION }, 0]
     )
   })
 
-  it('should open its native port without reloading again for a folder version it reloaded for, and report it', async (context) => {
-    // Arrange - a reload for the folder's version already ran and left this worker running
+  it('should open its native port without reloading again for a folder version a reload was attempted for, and report it', async (context) => {
+    // Arrange - a reload for the folder's version was already attempted and left this worker running
     const reported = unhandledRejection(context)
 
     // Act
-    const state = await loadWorker(context, fakeFolder(OTHER_MANIFEST), (factory) =>
-      writeReloadedFor(factory, OTHER_VERSION)
-    )
+    const state = await loadWorker(context, fakeFolder(OTHER_MANIFEST), {
+      arrange: (factory) => seedReloadRecord(factory, { id: 'reloaded-for', folderVersion: OTHER_VERSION }),
+    })
     const failure = await reported
 
     // Assert
     await until(() => state.ports.length > 0, 'The worker opened no native port')
     assert.equal(state.folder.reloads(), 0)
     assert.ok(failure instanceof Error)
-    assert.match(failure.message, /^The extension's folder holds version 99\.0\.0, but its service worker still runs /u)
+    assert.match(
+      failure.message,
+      /^The extension's folder holds version 99\.0\.0, for which an automatic reload was already attempted, but its service worker still runs 0\.2\.0\./u
+    )
   })
 
   it('should open its native port without reloading when its folder manifest cannot be read, and report it', async (context) => {
@@ -263,14 +282,8 @@ describe('[service-worker] Native link - version check at start', () => {
     const reported = unhandledRejection(context)
 
     // Act
-    const state = await loadWorker(context, fakeFolder(OTHER_MANIFEST), async (factory) => {
-      const database = await openReloadRecord(factory)
-      const transaction = database.transaction(RELOAD_RECORD_STORE, 'readwrite')
-      transaction.objectStore(RELOAD_RECORD_STORE).put({ id: RELOAD_RECORD_ID, folderVersion: 3 })
-      await new Promise((resolve) => {
-        transaction.oncomplete = resolve
-      })
-      database.close()
+    const state = await loadWorker(context, fakeFolder(OTHER_MANIFEST), {
+      arrange: (factory) => seedReloadRecord(factory, { id: 'reloaded-for', folderVersion: 3 }),
     })
     const failure = await reported
 
@@ -279,6 +292,88 @@ describe('[service-worker] Native link - version check at start', () => {
     assert.equal(state.folder.reloads(), 0)
     assert.ok(failure instanceof Error)
     assert.equal(failure.name, 'ZodError')
+  })
+
+  it('should abort a folder manifest fetch that never answers, open its native port at the bound and report it', async (context) => {
+    // Arrange - fetch answers only with the abort of its signal
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    const signals: AbortSignal[] = []
+    context.mock.method(globalThis, 'fetch', (_input: unknown, init: RequestInit) => {
+      const { signal } = init
+      assert.ok(signal instanceof AbortSignal, 'The manifest fetch carries no signal')
+      signals.push(signal)
+
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason))
+      })
+    })
+    const reported = unhandledRejection(context)
+    const state = await loadWorker(context, fakeFolder(OTHER_MANIFEST))
+    await settled()
+    const portsBefore = state.ports.length
+
+    // Act
+    context.mock.timers.tick(FOLDER_CHECK_TIMEOUT_MS)
+    const failure = await reported
+
+    // Assert
+    await until(() => state.ports.length > 0, 'The worker opened no native port')
+    assert.deepEqual([portsBefore, signals.map(({ aborted }) => aborted), state.folder.reloads()], [0, [true], 0])
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /^The service worker's version check did not finish within 10000 ms/u)
+  })
+
+  it('should open its native port at the bound when its reload record never opens, and close the late connection without reloading', async (context) => {
+    // Arrange
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    const watched: { stalled?: IStalledOpen } = {}
+    const reported = unhandledRejection(context)
+    const state = await loadWorker(context, fakeFolder(OTHER_MANIFEST), {
+      opened: (factory) => {
+        watched.stalled = stalledOpenFactory(factory)
+
+        return watched.stalled.factory
+      },
+    })
+    await until(() => watched.stalled?.opens() === 1, 'The worker never opened its reload record')
+
+    // Act - the bound passes, then the open succeeds late
+    context.mock.timers.tick(FOLDER_CHECK_TIMEOUT_MS)
+    const failure = await reported
+    await until(() => state.ports.length > 0, 'The worker opened no native port')
+    watched.stalled?.succeed()
+    await settled()
+
+    // Assert
+    assert.deepEqual([state.folder.reloads(), watched.stalled?.closes()], [0, 1])
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /^The service worker's version check did not finish within 10000 ms/u)
+  })
+
+  it('should open its native port when the open of its reload record is blocked, and close the late connection without reloading', async (context) => {
+    // Arrange
+    const watched: { stalled?: IStalledOpen } = {}
+    const reported = unhandledRejection(context)
+    const state = await loadWorker(context, fakeFolder(OTHER_MANIFEST), {
+      opened: (factory) => {
+        watched.stalled = stalledOpenFactory(factory)
+
+        return watched.stalled.factory
+      },
+    })
+    await until(() => watched.stalled?.opens() === 1, 'The worker never opened its reload record')
+
+    // Act - the open is blocked, then succeeds late
+    watched.stalled?.block()
+    const failure = await reported
+    await until(() => state.ports.length > 0, 'The worker opened no native port')
+    watched.stalled?.succeed()
+    await settled()
+
+    // Assert
+    assert.deepEqual([state.folder.reloads(), watched.stalled?.closes()], [0, 1])
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /^Opening the reload record is blocked/u)
   })
 })
 

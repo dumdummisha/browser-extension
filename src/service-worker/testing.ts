@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { TestContext } from 'node:test'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
+import { openReloadRecord, RELOAD_RECORD_DATABASE, RELOAD_RECORD_ID, RELOAD_RECORD_STORE } from './reload-record.js'
 
 // Spec helpers: the fake Chrome events a service worker listens on, the extension's folder its start reads, the host's
 // hello, callers' deadlines, and waits for the promises that can move on.
@@ -76,6 +77,94 @@ export const fakeFolder = (manifest = BUILT_MANIFEST): IFakeFolder => {
     },
     reloads: () => reloads,
   }
+}
+
+const finished = (transaction: IDBTransaction): Promise<void> =>
+  new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve()
+    transaction.onabort = () => reject(transaction.error ?? new Error('The transaction aborted'))
+  })
+
+// The reload record's one record as it is stored, or null when there is none.
+export const storedReloadRecord = async (factory: IDBFactory): Promise<unknown> => {
+  const database = await openReloadRecord(factory, new AbortController().signal)
+  const transaction = database.transaction(RELOAD_RECORD_STORE, 'readonly')
+  const reading = transaction.objectStore(RELOAD_RECORD_STORE).get(RELOAD_RECORD_ID)
+  await finished(transaction)
+  database.close()
+  const record: unknown = reading.result
+
+  return record ?? null
+}
+
+// Puts record into the reload record's store as it is, readable or not.
+export const seedReloadRecord = async (factory: IDBFactory, record: unknown): Promise<void> => {
+  const database = await openReloadRecord(factory, new AbortController().signal)
+  const transaction = database.transaction(RELOAD_RECORD_STORE, 'readwrite')
+  transaction.objectStore(RELOAD_RECORD_STORE).put(record)
+  await finished(transaction)
+  database.close()
+}
+
+// An IndexedDB that opens every database in inner, except the reload record's: that open stays pending until the test
+// lets it succeed or blocks it, and the connection it then hands over counts its closes.
+export interface IStalledOpen {
+  readonly factory: IDBFactory
+  readonly opens: () => number
+  readonly succeed: () => void
+  readonly block: () => void
+  readonly closes: () => number
+}
+
+export const stalledOpenFactory = (inner: IDBFactory): IStalledOpen => {
+  let opens = 0
+  let closes = 0
+  const request: Partial<Record<'onsuccess' | 'onblocked' | 'onerror' | 'onupgradeneeded', () => void>> & {
+    result: { close: () => void }
+  } = {
+    result: {
+      close: () => {
+        closes += 1
+      },
+    },
+  }
+
+  const factory = {
+    open: (name: string, version?: number) => {
+      if (name !== RELOAD_RECORD_DATABASE) {
+        return inner.open(name, version)
+      }
+
+      opens += 1
+
+      return request
+    },
+  } as unknown as IDBFactory
+
+  return {
+    factory,
+    opens: () => opens,
+    succeed: () => request.onsuccess?.(),
+    block: () => request.onblocked?.(),
+    closes: () => closes,
+  }
+}
+
+// An IndexedDB that opens every database in inner and counts the opens of the reload record's.
+export const countedOpenFactory = (inner: IDBFactory): { factory: IDBFactory; opens: () => number } => {
+  let opens = 0
+
+  const factory = {
+    open: (name: string, version?: number) => {
+      if (name === RELOAD_RECORD_DATABASE) {
+        opens += 1
+      }
+
+      return inner.open(name, version)
+    },
+  } as unknown as IDBFactory
+
+  return { factory, opens: () => opens }
 }
 
 // Takes the test runner's unhandled rejection listeners off for the test, and answers the first rejection no handler

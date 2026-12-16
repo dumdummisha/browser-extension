@@ -133,47 +133,6 @@ export const SLACK_UPLOAD_METHODS = ['files.getUploadURLExternal', 'files.comple
 
 export type SlackUploadMethod = (typeof SLACK_UPLOAD_METHODS)[number]
 
-// What the transport sends Slack: every Web API method it calls, a private file's download, and an upload's bytes. The
-// extension compares its first observed request of each Web API operation, and its first upload, since the service
-// worker started with Slack's client's own requests of the same operation; a download, which the service worker fetches
-// outside the page, is not compared, so the status never reports one.
-export const SlackOperationSchema = z.enum([
-  ...SLACK_READ_METHODS,
-  ...SLACK_WRITE_METHODS,
-  ...SLACK_UPLOAD_METHODS,
-  'download',
-  'upload',
-])
-
-export type SlackOperation = z.infer<typeof SlackOperationSchema>
-
-// A difference between a request of the transport and the client's request for the same operation, by name only, never
-// a value. part: the request's HTTP method (named method), a header, a query field or a body field. kind: missing, the
-// client sends the field and the transport does not; extra, the other way round; value, both send it with values that
-// differ.
-export const ParityDifferenceSchema = z.strictObject({
-  part: z.enum(['request', 'header', 'query', 'body']),
-  name: z.string().min(1).max(64),
-  kind: z.enum(['missing', 'extra', 'value']),
-})
-
-// How the transport's first request of an operation since the service worker started compares with the client's:
-// unchecked while the client has not been seen sending that operation, then matches once it equals one request the
-// client was seen to send, which stays; until then it differs, or stays unchecked when the comparison found no
-// difference but could not read a part (a body Chrome handed over as raw bytes), against the client's latest request.
-export const OperationParitySchema = z.discriminatedUnion('state', [
-  z.strictObject({ operation: SlackOperationSchema, state: z.literal('unchecked') }),
-  z.strictObject({ operation: SlackOperationSchema, state: z.literal('matches') }),
-  z.strictObject({
-    operation: SlackOperationSchema,
-    state: z.literal('differs'),
-    differences: z.array(ParityDifferenceSchema).min(1),
-  }),
-])
-
-export type ParityDifference = z.infer<typeof ParityDifferenceSchema>
-export type OperationParity = z.infer<typeof OperationParitySchema>
-
 export type SlackIdentity = z.infer<typeof SlackIdentitySchema>
 export type CaptureHealth = z.infer<typeof CaptureHealthSchema>
 

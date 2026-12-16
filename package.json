@@ -1,8 +1,8 @@
 {
   "name": "misha-browser",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Browser extension and MCP server for browser and desktop control, with Misha's Slack transport",
+  "description": "Browser extension that connects the Misha app to your signed-in Slack, with its native host and client",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
@@ -24,14 +24,7 @@
     "./native-host": {
       "types": "./dist/host/launcher.d.ts",
       "default": "./dist/host/launcher.js"
-    },
-    "./modules": {
-      "types": "./dist/modules.d.ts",
-      "default": "./dist/modules.js"
     }
-  },
-  "bin": {
-    "misha-browser-mcp": "./dist/mcp/server.js"
   },
   "scripts": {
     "build": "tsc && node scripts/build-extension.js",
@@ -48,8 +41,6 @@
   },
   "packageManager": "pnpm@11.11.0",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0",
-    "robot-ts": "2.1.0",
     "zod": "4.1.8"
   },
   "devDependencies": {

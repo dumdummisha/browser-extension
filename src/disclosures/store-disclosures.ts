@@ -28,14 +28,13 @@ const STORE_DATA_CATEGORIES = [
 ] as const
 
 // When data flows under a declaration: without any request (automatic), without a request on a Slack tab, or only when
-// the Misha app or a browser tool asks.
-const CollectionTriggerSchema = z.enum(['automatic', 'slack-tab', 'app-request', 'tool-request'])
+// the Misha app asks.
+const CollectionTriggerSchema = z.enum(['automatic', 'slack-tab', 'app-request'])
 
 const COLLECTION_TRIGGER_LABELS: Readonly<Record<z.infer<typeof CollectionTriggerSchema>, string>> = {
   'automatic': 'automatic',
   'slack-tab': 'on a Slack tab',
   'app-request': 'on a Misha app request',
-  'tool-request': 'on a browser tool request',
 }
 
 const TextSchema = z.string().min(1)
@@ -80,7 +79,6 @@ const StoreDisclosuresSchema = z.strictObject({
   }),
   credentialHandling: z.strictObject({
     paragraphs: z.array(TextSchema).min(1),
-    tabCommandReturns: z.array(TextSchema).min(1),
     outOfScope: TextSchema,
   }),
 })
@@ -249,8 +247,6 @@ export const renderStorePermissions = (inputs: IDisclosureInputs): string => {
     ].join('\n'),
     "## Where Slack's credentials go",
     ...credentialHandling.paragraphs,
-    'What the tab commands can return, on the Slack tab or any other:',
-    credentialHandling.tabCommandReturns.map((item) => `- ${item}`).join('\n'),
     credentialHandling.outOfScope,
   ]
 

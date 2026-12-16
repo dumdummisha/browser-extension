@@ -8,7 +8,6 @@ import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it, type TestContext } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
-import { temporaryDirectory } from '../module/testing.js'
 import type { BridgeEvent } from '../protocol/events.js'
 import { createLineReader, encodeFrame, encodeLine, HOST_MESSAGE_MAX_BYTES } from '../protocol/framing.js'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
@@ -23,6 +22,7 @@ import {
   listenOn,
   startTestRelay,
   TAKEOVER_DEADLINE_MS,
+  temporaryDirectory,
 } from './testing.js'
 
 const ACCOUNT = { teamId: 'T0EXAMPLE1', userId: 'U0EXAMPLE1' }
@@ -45,7 +45,6 @@ const STATUS = {
   identities: [],
   captures: [],
   queue: { state: 'committing', droppedEvents: 0 },
-  parity: [],
 }
 
 interface IRelay {

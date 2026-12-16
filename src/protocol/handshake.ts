@@ -31,7 +31,7 @@ export type HelloReading<THello> =
   | { readonly kind: 'agreed'; readonly hello: THello }
   | { readonly kind: 'incompatible'; readonly diagnostic: BridgeIncompatible }
 
-// What the user does about each recovery code, as the extension's title, the app and the tools show it.
+// What the user does about each recovery code, as the extension's title and the app show it.
 export const RECOVERY_TEXT: Readonly<Record<RecoveryCode, string>> = {
   'update-extension':
     'Update Misha Browser in Chrome, then reload the extension. If Chrome has not received it yet, wait for the store update.',

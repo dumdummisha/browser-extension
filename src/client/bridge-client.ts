@@ -18,12 +18,6 @@ import {
   type SlackMethod,
 } from '../protocol/slack.js'
 import type { BridgeStatus } from '../protocol/status.js'
-import {
-  TAB_BRIDGE_METHODS,
-  type TabBridgeMethod,
-  type TabBridgeParams,
-  type TabBridgeResult,
-} from '../protocol/tab.js'
 import { DownloadStream, type ReplyPart } from './download-stream.js'
 import { BridgeError, RelayConnection } from './relay-connection.js'
 
@@ -31,7 +25,7 @@ export { FileTooLargeError } from './download-stream.js'
 export { BridgeError, BridgeIncompatibleError } from './relay-connection.js'
 
 // A client of the relay's socket (src/host/relay.ts): the app's Slack calls, file transfers and, once it listens, the
-// extension's events and status, and the browser tools' tab commands. One connection carries all of it, once its
+// extension's events and status. One connection carries all of it, once its
 // handshake completed (relay-connection.ts); while the client listens, it connects again after the relay went away
 // (the browser quit, the extension reloaded) and sends listen again once ready, so it stays the listener. A client that
 // does not listen connects again on its next request.
@@ -66,10 +60,12 @@ export interface IBridgeClientOptions {
   readonly onHandlerError: (event: BridgeEvent, error: unknown) => void
 }
 
-type BridgeMethod = SlackBridgeMethod | TabBridgeMethod
-
 // Why a request may not go out now: its caller gave up or its deadline passed; null when it may.
-const unsendable = (method: BridgeMethod, signal: AbortSignal | undefined, deadline: number): BridgeError | null => {
+const unsendable = (
+  method: SlackBridgeMethod,
+  signal: AbortSignal | undefined,
+  deadline: number
+): BridgeError | null => {
   if (signal?.aborted === true) {
     return new BridgeError(`The caller abandoned ${method} before it was sent`)
   }
@@ -248,16 +244,6 @@ export class BridgeClient {
     return slackUploadFinish.result.parse(await this.request('slackUploadFinish', params, signal))
   }
 
-  // A tab command of the browser tools, with its result checked against the protocol.
-  public async tab<TMethod extends TabBridgeMethod>(
-    method: TMethod,
-    params: TabBridgeParams<TMethod>
-  ): Promise<TabBridgeResult<TMethod>> {
-    const { params: paramsSchema, result } = TAB_BRIDGE_METHODS[method]
-
-    return result.parse(await this.request(method, paramsSchema.parse(params)))
-  }
-
   // The app a client brings to the front to raise the browser; null when the native host could not tell. It waits for
   // the connection's handshake within the client's request timeout.
   public async browserApp(): Promise<string | null> {
@@ -281,7 +267,7 @@ export class BridgeClient {
   // outcome is then unknown. The deadline is set before the connection is, and bounds the handshake, the request and
   // its reply alike: the request carries it, so the extension sends nothing of it to Slack once the client stopped
   // waiting; an abandoned or timed-out call is cancelled at the extension.
-  private async request(method: BridgeMethod, params: unknown, signal?: AbortSignal): Promise<unknown> {
+  private async request(method: SlackBridgeMethod, params: unknown, signal?: AbortSignal): Promise<unknown> {
     const deadline = Date.now() + this.options.requestTimeoutMs
 
     if (signal?.aborted === true) {

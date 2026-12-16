@@ -79,8 +79,7 @@ export const throwIfAbandoned = ({ deadline, signal }: IAbandonment, at = Date.n
   }
 }
 
-// The reply to one request, from the handler its method names: the Slack methods and the tab methods, whose names
-// never overlap (protocol tab.ts). A handler that throws or rejects answers its own request with the error, so a
+// The reply to one request, from the handler its method names (protocol slack.ts SLACK_BRIDGE_METHODS). A handler that throws or rejects answers its own request with the error, so a
 // failing command never reaches the rest of the service worker: the Slack observer, the pending queue and the other
 // requests carry on.
 export const answerRequest = async (

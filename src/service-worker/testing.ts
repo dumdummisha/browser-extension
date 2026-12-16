@@ -39,16 +39,6 @@ export const emit = (event: IChromeEvent, ...args: unknown[]): void => {
   }
 }
 
-// The chrome.webRequest events the service worker listens on.
-export const fakeWebRequest = (): object => ({
-  onBeforeRequest: chromeEvent(),
-  onBeforeSendHeaders: chromeEvent(),
-  onSendHeaders: chromeEvent(),
-  onBeforeRedirect: chromeEvent(),
-  onCompleted: chromeEvent(),
-  onErrorOccurred: chromeEvent(),
-})
-
 // The built extension's manifest, which the worker a spec loads was built with.
 export const BUILT_MANIFEST = readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8')
 

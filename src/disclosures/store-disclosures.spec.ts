@@ -38,7 +38,7 @@ describe('[disclosures] Store disclosures', () => {
     assert.ok(committed === rendered, 'docs/store-permissions.md is stale: run pnpm run disclosures')
   })
 
-  it('should disclose the client query where the observer keeps it, with its start time and upgrade, and none under webRequest', () => {
+  it('should disclose the client query where the observer keeps it, with its start time and upgrade', () => {
     // Arrange
     const kept = [
       "It also receives the page's resource timing entries and reads each one's initiator type and start time. It reads the address only of the XHR requests Slack's web client sends, keeps per workspace API the listed session fields of the client's latest Web API call (such as `_x_csid`, `slack_route` and `_x_version_ts`), and drops the rest of the address as it reads it.",
@@ -91,7 +91,8 @@ describe('[disclosures] Store disclosures', () => {
       "The manifest's permission storage has no disclosure",
       'The disclosed permission alarms is not in the manifest',
       "The manifest's host permission https://example.com/* has no disclosure",
-      'The disclosed host permission <all_urls> is not in the manifest',
+      'The disclosed host permission https://app.slack.com/* is not in the manifest',
+      'The disclosed host permission https://files.slack.com/* is not in the manifest',
       "The manifest's content script watcher.js has no disclosure",
       'The disclosed content script observer.js is not in the manifest',
       'The disclosed content script relay.js is not in the manifest',

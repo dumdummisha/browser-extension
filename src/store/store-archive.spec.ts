@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { temporaryDirectory } from '../module/testing.js'
+import { temporaryDirectory } from '../host/testing.js'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import { builtManifest, MANIFEST_DESCRIPTION_MAX_LENGTH, packStoreArchive } from './store-archive.js'
 
@@ -26,7 +26,7 @@ const SOURCE_MANIFEST = readJson(fileURLToPath(new URL('src/extension/manifest.j
 // version than the one built into it (folder-version.ts). So a new protocol revision ships under a new version, or
 // the old worker keeps speaking the old one. A renamed worker file ships under a new version too: under an unchanged
 // version the stored registration keeps naming the old file, and the extension is left with no background.
-const VERSION_RECORD = { protocolRevision: 3, serviceWorker: 'service-worker.js', extensionVersion: '0.2.0' }
+const VERSION_RECORD = { protocolRevision: 4, serviceWorker: 'service-worker.js', extensionVersion: '0.3.0' }
 
 // The store archive of the build `pnpm test` made, in a folder of the test's own.
 const packedArchive = async (context: TestContext): Promise<string> => {

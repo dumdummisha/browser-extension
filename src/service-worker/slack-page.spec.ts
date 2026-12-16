@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it, type TestContext } from 'node:test'
 import {
-  isAnsweredBySlack,
   isNothingSent,
   runSlackPageCommand,
   type SlackPageCommand,
@@ -761,7 +760,7 @@ describe('[service-worker] Slack page - failures', () => {
 })
 
 describe('[service-worker] Slack page - what a result shows', () => {
-  it('should tell a result that shows nothing went out to Slack, and one Slack answered', () => {
+  it('should tell a result that shows nothing went out to Slack', () => {
     // Arrange
     const results: SlackPageResult[] = [
       { kind: 'answer', answer: { ok: false, error: 'ratelimited' } },
@@ -776,19 +775,9 @@ describe('[service-worker] Slack page - what a result shows', () => {
     ]
 
     // Act
-    const shown = results.map((result) => [isNothingSent(result), isAnsweredBySlack(result)])
+    const shown = results.map((result) => isNothingSent(result))
 
     // Assert
-    assert.deepEqual(shown, [
-      [false, true],
-      [false, true],
-      [true, false],
-      [true, false],
-      [true, false],
-      [true, false],
-      [false, false],
-      [false, true],
-      [false, false],
-    ])
+    assert.deepEqual(shown, [false, false, true, true, true, true, false, false, false])
   })
 })

@@ -22,8 +22,8 @@ export const NATIVE_HOST_NAME = 'misha.browser_bridge'
 // versions say; there is no negotiation and no adapter between revisions. Raise it with every change to a message
 // that the other end must understand. 1 is the first versioned contract: an end that sends no revision is not taken
 // for revision 1. Revision 3 streams a download's reply in acknowledged parts (reply-part, part-ack) and removes
-// slackDownloadChunk.
-export const PROTOCOL_REVISION = 3
+// slackDownloadChunk. Revision 4 removes the tab methods and the status's parity.
+export const PROTOCOL_REVISION = 4
 
 // Who says hello: the extension and the host on the native leg; the host and a client, or a host that takes the socket
 // over (takeover), on the socket leg.

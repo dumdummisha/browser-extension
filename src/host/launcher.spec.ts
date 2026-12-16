@@ -4,9 +4,9 @@ import { chmod, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { temporaryDirectory } from '../module/testing.js'
 import { NATIVE_HOST_NAME } from '../protocol/messages.js'
 import { extensionId, HOST_SCRIPT, launcherText, nativeHostManifest, runtimeOf } from './launcher.js'
+import { temporaryDirectory } from './testing.js'
 
 // The id Chrome derives from the public key in the extension's manifest, as the README states it.
 const CURRENT_EXTENSION_ID = 'lkibgdfhoikfdbkhdlnoiajfelcmohjj'

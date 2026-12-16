@@ -1,5 +1,3 @@
-import { VALUE_SHAPES } from './request-redaction.js'
-
 // The query of Slack's client the transport borrows for its Web API calls, and the rules every value it keeps follows.
 // A projection made where a URL is read, before anything keeps it: only the fields named here keep a value, each only in
 // the form it must have; every other value (the token, a call's arguments) is dropped where it is read. It imports no
@@ -30,8 +28,8 @@ const ROUTE_FIELD = 'slack_route'
 //   client's latest call carried, so its value is the client's as of that call, not as of Misha's.
 // - _x_frontend_build_type is the page's build: current, or next with an optional number from 2 to 999, a hyphen and
 //   4 to 40 lower-case hex digits, the forms the client itself accepts.
-// The client also writes fields this list lacks, so the transport check shows each as missing from Misha's request
-// whenever the client's request carries it: force_agentic_ia and force_agentic_ia_experimental under a local
+// The client also writes fields this list lacks, which Misha's request therefore leaves out whenever the client's
+// request carries them: force_agentic_ia and force_agentic_ia_experimental under a local
 // override, feature_*, force_*, country* and _x_fail_apis copied from the page's address, and _x_b3_traceid,
 // _x_b3_spanid and _x_b3_sampled on a traced call. _x_reason, which names the action behind one call of the client,
 // is never borrowed.
@@ -57,24 +55,52 @@ export const apiMethodOf = (url: URL): string | null =>
     ? (SLACK_API_PATH.exec(url.pathname)?.groups?.method ?? null)
     : null
 
-// The shapes of known secrets the redaction finds (request-redaction.ts), found anywhere in a text and in any letter
-// case: without the word boundaries the redaction matches them at, since a name or value may glue a secret to what
-// comes before or after it (_x_<token>_suffix), and case-insensitive, since a header name and the content type are kept
-// lower-cased, which changes a mixed-case prefix (AIza, eyJ). The catalog holds \b only as a word boundary.
+// Values shaped like a known secret, wherever they appear.
+const VALUE_SHAPES: readonly RegExp[] = [
+  // Every Slack xox token type: bot (xoxb), user (xoxp), app configuration (xoxa), refresh (xoxe), and the web
+  // client's session token (xoxc) and cookie (xoxd).
+  /\bxox[a-z]-[\w-]{10,}/u,
+  // Slack app-level token.
+  /\bxapp-[\w-]{10,}/u,
+  // GitHub classic personal (ghp), OAuth (gho), user-to-server (ghu), server-to-server (ghs) and refresh (ghr) tokens.
+  /\bgh[opsur]_[A-Za-z0-9]{36,}/u,
+  // GitHub fine-grained personal access token.
+  /\bgithub_pat_\w{22,}/u,
+  // AWS access key id, long-term (AKIA) or temporary (ASIA).
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/u,
+  // PEM private key block of any type: RSA, EC, OPENSSH, ENCRYPTED or a bare PKCS #8 key. The block runs from its BEGIN
+  // line through the RFC 1421 headers an encrypted key carries (Proc-Type, DEK-Info), the base64 body with the line
+  // breaks or spaces between its lines, and the END line of the same label. A block cut off before its END (a clipped
+  // field value, a read that stopped at its limit) runs through its headers and body as far as they go, which also
+  // takes any following words made only of base64 letters and digits: text alone cannot tell them from a body line.
+  // A header value never starts with a hyphen and the body holds none, so a block never runs into the next BEGIN line.
+  /-----BEGIN (?<label>(?:[A-Z0-9]+ )*)PRIVATE KEY-----(?:\s+[A-Za-z][\dA-Za-z-]*:[\t ]*[\w,][\w,-]*)*(?:\s+[\d+/=A-Za-z]+)*(?:\s*-----END \k<label>PRIVATE KEY-----)?/u,
+  // Anthropic, then OpenAI API keys (legacy sk-, project sk-proj- and service account sk-svcacct- keys).
+  /\bsk-ant-[\w-]{20,}/u,
+  /\bsk-[\w-]{20,}/u,
+  // Google API key and OAuth access token.
+  /\bAIza[\w-]{35}/u,
+  /\bya29\.[\w-]{20,}/u,
+  // JSON Web Token: three base64url segments, the header's {" encoded as eyJ.
+  /\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}/u,
+  // A Bearer value.
+  /\bBearer\s+[\w.~+/=-]{8,}/iu,
+]
+
+// The same shapes found anywhere in a text and in any letter case: without their word boundaries, since a value may
+// glue a secret to what comes before or after it (_x_<token>_suffix), and case-insensitive, which keeps a mixed-case
+// prefix (AIza, eyJ) found whatever case it arrives in. The catalog holds \b only as a word boundary.
 const WORD_BOUNDARY = String.raw`\b`
 const EMBEDDED_SECRET_SHAPES = VALUE_SHAPES.map((shape) => new RegExp(shape.source.replaceAll(WORD_BOUNDARY, ''), 'iu'))
 
-export const holdsSecret = (text: string): boolean => EMBEDDED_SECRET_SHAPES.some((shape) => shape.test(text))
+const holdsSecret = (text: string): boolean => EMBEDDED_SECRET_SHAPES.some((shape) => shape.test(text))
 
-// The value when forms lists the field and the value is of its form, and holds nothing shaped like a secret; null
-// otherwise.
-export const formedValue = (forms: Readonly<Record<string, RegExp>>, name: string, value: string): string | null => {
-  const form = Object.hasOwn(forms, name) ? forms[name] : undefined
+// Whether the field is a borrowed one, its value is of its form, and the value holds nothing shaped like a secret.
+const isBorrowable = (name: string, value: string): boolean => {
+  const form = Object.hasOwn(BORROWED_QUERY_FORMS, name) ? BORROWED_QUERY_FORMS[name] : undefined
 
-  return form?.test(value) === true && !holdsSecret(value) ? value : null
+  return form?.test(value) === true && !holdsSecret(value)
 }
-
-const isBorrowable = (name: string, value: string): boolean => formedValue(BORROWED_QUERY_FORMS, name, value) !== null
 
 // The query a client's Web API call lends the transport, whatever method it calls; null for a request that is no Web
 // API call, or one with no request id or no workspace route, so no call of the client's to borrow from.

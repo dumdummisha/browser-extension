@@ -14,8 +14,8 @@ import {
   type IQueue,
   listenOn,
   startTestRelay,
+  temporaryDirectory,
 } from '../host/testing.js'
-import { temporaryDirectory } from '../module/testing.js'
 import { TIMER_MAX_DELAY_MS } from '../protocol/deadline-timer.js'
 import type { BridgeEvent } from '../protocol/events.js'
 import { createLineReader, encodeFrame, encodeLine } from '../protocol/framing.js'
@@ -34,7 +34,6 @@ const STATUS: BridgeStatus = {
   identities: [{ tabId: 7, teamId: 'T0EXAMPLE1', userId: 'U0EXAMPLE1', teamName: 'Example Workspace' }],
   captures: [{ tabId: 7, state: 'attached', isSocketOpen: true }],
   queue: { state: 'committing', droppedEvents: 0 },
-  parity: [],
 }
 
 interface IRejectedEvent {
@@ -259,22 +258,27 @@ describe('[client] Bridge client - status', () => {
   })
 })
 
-describe('[client] Bridge client - tab commands', () => {
-  it('should send a tab command with the deadline its timeout sets, and answer its checked result', async (context) => {
+describe('[client] Bridge client - Slack calls', () => {
+  it('should send a call with the deadline its timeout sets, and answer its checked result', async (context) => {
     // Arrange
     const { client, extension } = await startClient(context)
 
     const startedAt = Date.now()
 
     // Act
-    const answered = client.tab('closeTab', { tabId: 4 })
+    const answered = client.call(ACCOUNT, 'auth.test', {})
     const request = await extension.next()
-    fromExtension(extension, { type: 'reply', id: 1, result: { tabId: 4 } })
+    fromExtension(extension, { type: 'reply', id: 1, result: { ok: true } })
 
     // Assert
     assert.ok(typeof request === 'object' && request !== null && 'deadline' in request)
     const { deadline, ...sent } = request
-    assert.deepEqual(sent, { type: 'request', id: 1, method: 'closeTab', params: { tabId: 4 } })
+    assert.deepEqual(sent, {
+      type: 'request',
+      id: 1,
+      method: 'slackCall',
+      params: { account: ACCOUNT, method: 'auth.test', params: {} },
+    })
 
     assert.ok(
       typeof deadline === 'number' &&
@@ -282,7 +286,7 @@ describe('[client] Bridge client - tab commands', () => {
         deadline <= Date.now() + REQUEST_TIMEOUT_MS
     )
 
-    assert.deepEqual(await answered, { tabId: 4 })
+    assert.deepEqual(await answered, { ok: true })
   })
 
   it("should refuse an answer that does not read as the method's result", async (context) => {
@@ -290,9 +294,9 @@ describe('[client] Bridge client - tab commands', () => {
     const { client, extension } = await startClient(context)
 
     // Act
-    const answered = client.tab('closeTab', { tabId: 4 })
+    const answered = client.call(ACCOUNT, 'auth.test', {})
     await extension.next()
-    fromExtension(extension, { type: 'reply', id: 1, result: { tabId: 'four' } })
+    fromExtension(extension, { type: 'reply', id: 1, result: { ok: 'yes' } })
 
     // Assert
     await assert.rejects(answered, { name: 'ZodError' })
@@ -303,14 +307,14 @@ describe('[client] Bridge client - tab commands', () => {
     const { client, extension } = await startClient(context)
 
     // Act
-    const answered = client.tab('snapshot', { scope: 'viewport', maxChars: 100 })
+    const answered = client.call(ACCOUNT, 'auth.test', {})
     await extension.next()
     fromExtension(extension, { type: 'reply', id: 1, error: 'Cannot access contents of the page' })
 
     // Assert
     await assert.rejects(answered, {
       name: 'BridgeError',
-      message: 'The extension failed snapshot: Cannot access contents of the page',
+      message: 'The extension failed slackCall: Cannot access contents of the page',
     })
   })
 
@@ -356,10 +360,10 @@ describe('[client] Bridge client - abandoned calls', () => {
     fromExtension(extension, EXTENSION_HELLO)
     const timeoutMs = 200
     const { client } = createClient(context, socketPath, timeoutMs)
-    const late = client.tab('closeTab', { tabId: 4 })
+    const late = client.call(ACCOUNT, 'auth.test', {})
     const rejected = assert.rejects(late, {
       name: 'BridgeError',
-      message: 'The extension did not answer closeTab within 200ms',
+      message: 'The extension did not answer slackCall within 200ms',
     })
     await extension.next()
 
@@ -398,13 +402,13 @@ describe('[client] Bridge client - abandoned calls', () => {
       }
     )
 
-    const late = client.tab('closeTab', { tabId: 4 })
-    const timedOut = assert.rejects(late, { message: `The extension did not answer closeTab within ${timeoutMs}ms` })
+    const late = client.call(ACCOUNT, 'auth.test', {})
+    const timedOut = assert.rejects(late, { message: `The extension did not answer slackCall within ${timeoutMs}ms` })
     await extension.next()
-    const parted = client.tab('closeTab', { tabId: 5 })
+    const parted = client.call(ACCOUNT, 'auth.test', {})
 
     const failed = assert.rejects(parted, {
-      message: 'The extension sent a download part for closeTab, which downloads nothing',
+      message: 'The extension sent a download part for slackCall, which downloads nothing',
     })
 
     await extension.next()
@@ -444,14 +448,14 @@ describe('[client] Bridge client - abandoned calls', () => {
       message: 'The caller abandoned slackCall before it was sent',
     })
 
-    const next = client.tab('closeTab', { tabId: 4 })
+    const next = client.call(ACCOUNT, 'auth.test', {})
     const request = await extension.next()
-    fromExtension(extension, { type: 'reply', id: 1, result: { tabId: 4 } })
+    fromExtension(extension, { type: 'reply', id: 1, result: { ok: true } })
 
     // Assert
     assert.ok(typeof request === 'object' && request !== null && 'method' in request)
-    assert.equal(request.method, 'closeTab')
-    assert.deepEqual(await next, { tabId: 4 })
+    assert.equal(request.method, 'slackCall')
+    assert.deepEqual(await next, { ok: true })
   })
 })
 
@@ -598,10 +602,10 @@ describe('[client] Bridge client - downloads', () => {
     )
 
     assert.deepEqual(await read, counting(FILE_CHUNK_BYTES + 10))
-    const next = client.tab('closeTab', { tabId: 4 })
-    assert.equal(await methodOf(extension), 'closeTab')
-    fromExtension(extension, { type: 'reply', id: 2, result: { tabId: 4 } })
-    assert.deepEqual(await next, { tabId: 4 })
+    const next = client.call(ACCOUNT, 'auth.test', {})
+    assert.equal(await methodOf(extension), 'slackCall')
+    fromExtension(extension, { type: 'reply', id: 2, result: { ok: true } })
+    assert.deepEqual(await next, { ok: true })
   })
 
   it('should send no ack for a full first part nobody reads, and cancel the download when its timeout passes', async (context) => {
@@ -709,7 +713,7 @@ describe('[client] Bridge client - downloads', () => {
     ['an index past the largest download', partOf(1, FILE_DOWNLOAD_MAX_PARTS, counting(10))],
   ] as const) {
     it(`should close the connection and fail every call on a part with ${name}`, async (context) => {
-      // Arrange - the download and a tab command wait on the one connection
+      // Arrange - the download and a Slack call wait on the one connection
       const socketPath = await tempSocketPath(context)
 
       const relay = await startFakeRelay(context, socketPath, (socket) => {
@@ -721,7 +725,7 @@ describe('[client] Bridge client - downloads', () => {
       const socket = await relay.connections.next()
       await relay.received.next()
       await relay.received.next()
-      const closing = client.tab('closeTab', { tabId: 4 })
+      const closing = client.call(ACCOUNT, 'auth.test', {})
       await relay.received.next()
 
       // Act
@@ -742,7 +746,7 @@ describe('[client] Bridge client - downloads', () => {
     const { client, extension } = await startClient(context)
     const downloading = client.download(ACCOUNT, FILE_URL)
     await extension.next()
-    const closing = client.tab('closeTab', { tabId: 4 })
+    const closing = client.call(ACCOUNT, 'auth.test', {})
     await extension.next()
 
     const failed = assert.rejects(downloading, {
@@ -753,23 +757,23 @@ describe('[client] Bridge client - downloads', () => {
     // Act
     fromExtension(extension, partOf(1, 1, counting(10)))
     const cancel = await extension.next()
-    fromExtension(extension, { type: 'reply', id: 2, result: { tabId: 4 } })
+    fromExtension(extension, { type: 'reply', id: 2, result: { ok: true } })
 
     // Assert
     assert.deepEqual(cancel, { type: 'cancel', id: 1 })
     await failed
-    assert.deepEqual(await closing, { tabId: 4 })
+    assert.deepEqual(await closing, { ok: true })
   })
 
   it('should fail and cancel a call that downloads nothing when a part comes for it', async (context) => {
     // Arrange
     const { client, extension } = await startClient(context)
-    const closing = client.tab('closeTab', { tabId: 4 })
+    const closing = client.call(ACCOUNT, 'auth.test', {})
     await extension.next()
 
     const failed = assert.rejects(closing, {
       name: 'BridgeError',
-      message: 'The extension sent a download part for closeTab, which downloads nothing',
+      message: 'The extension sent a download part for slackCall, which downloads nothing',
     })
 
     // Act
@@ -841,12 +845,12 @@ describe('[client] Bridge client - handshake', () => {
     const { client, extension } = await startClient(context)
 
     // Act
-    const answered = client.tab('closeTab', { tabId: 4 })
+    const answered = client.call(ACCOUNT, 'auth.test', {})
     await extension.next()
-    fromExtension(extension, { type: 'reply', id: 1, result: { tabId: 4 } })
+    fromExtension(extension, { type: 'reply', id: 1, result: { ok: true } })
 
     // Assert
-    assert.deepEqual(await answered, { tabId: 4 })
+    assert.deepEqual(await answered, { ok: true })
     assert.deepEqual(client.bridgeState(), { connection: 'ready', incompatibility: null })
   })
 
@@ -863,7 +867,7 @@ describe('[client] Bridge client - handshake', () => {
       const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
 
       // Act
-      const diagnostic = await diagnosticOf(client.tab('closeTab', { tabId: 4 }))
+      const diagnostic = await diagnosticOf(client.call(ACCOUNT, 'auth.test', {}))
       await relay.received.next()
       const told = await relay.received.next()
 
@@ -891,7 +895,7 @@ describe('[client] Bridge client - handshake', () => {
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
 
     // Act
-    const diagnostic = await diagnosticOf(client.tab('closeTab', { tabId: 4 }))
+    const diagnostic = await diagnosticOf(client.call(ACCOUNT, 'auth.test', {}))
 
     // Assert
     assert.deepEqual(diagnostic, clientDiagnostic('malformed-hello', 'host-client', {}, 'versions-unchecked'))
@@ -908,9 +912,9 @@ describe('[client] Bridge client - handshake', () => {
     context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
     const silent = createClient(context, silentPath, timeoutMs).client
     const ready = createClient(context, readyPath, timeoutMs).client
-    const unanswered = diagnosticOf(silent.tab('closeTab', { tabId: 4 }))
-    const late = ready.tab('closeTab', { tabId: 4 })
-    const timedOut = assert.rejects(late, { message: `The extension did not answer closeTab within ${timeoutMs}ms` })
+    const unanswered = diagnosticOf(silent.call(ACCOUNT, 'auth.test', {}))
+    const late = ready.call(ACCOUNT, 'auth.test', {})
+    const timedOut = assert.rejects(late, { message: `The extension did not answer slackCall within ${timeoutMs}ms` })
     await extension.next()
 
     // Act
@@ -940,7 +944,7 @@ describe('[client] Bridge client - handshake', () => {
     const startedAt = Date.now()
 
     // Act
-    const diagnostic = await diagnosticOf(client.tab('closeTab', { tabId: 4 }))
+    const diagnostic = await diagnosticOf(client.call(ACCOUNT, 'auth.test', {}))
     const elapsedMs = Date.now() - startedAt
     const [expired, closed] = [await states.next(), await states.next()]
 
@@ -965,7 +969,7 @@ describe('[client] Bridge client - handshake', () => {
     const { client } = createClient(context, socketPath, 200)
 
     // Act
-    const diagnostic = await diagnosticOf(client.tab('closeTab', { tabId: 4 }))
+    const diagnostic = await diagnosticOf(client.call(ACCOUNT, 'auth.test', {}))
 
     // Assert
     assert.deepEqual(diagnostic, clientDiagnostic('missing-hello', 'extension-host', {}, 'versions-unchecked'))
@@ -976,13 +980,13 @@ describe('[client] Bridge client - handshake', () => {
     const socketPath = await tempSocketPath(context)
 
     await startFakeRelay(context, socketPath, (socket) => {
-      socket.write(encodeLine({ type: 'reply', id: 1, result: { tabId: 4 } }))
+      socket.write(encodeLine({ type: 'reply', id: 1, result: { ok: true } }))
     })
 
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
 
     // Act
-    const diagnostic = await diagnosticOf(client.tab('closeTab', { tabId: 4 }))
+    const diagnostic = await diagnosticOf(client.call(ACCOUNT, 'auth.test', {}))
 
     // Assert
     assert.deepEqual(diagnostic, clientDiagnostic('unexpected-frame', 'host-client', {}, 'versions-unchecked'))
@@ -998,7 +1002,7 @@ describe('[client] Bridge client - handshake', () => {
     })
 
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
-    const answered = client.tab('closeTab', { tabId: 4 })
+    const answered = client.call(ACCOUNT, 'auth.test', {})
     await relay.received.next()
     await relay.received.next()
     const socket = await relay.connections.next()
@@ -1030,16 +1034,16 @@ describe('[client] Bridge client - handshake', () => {
     client.onBridgeState(states.put)
 
     // Act
-    const first = await diagnosticOf(client.tab('closeTab', { tabId: 4 }))
-    const again = await diagnosticOf(client.tab('closeTab', { tabId: 4 }))
+    const first = await diagnosticOf(client.call(ACCOUNT, 'auth.test', {}))
+    const again = await diagnosticOf(client.call(ACCOUNT, 'auth.test', {}))
     await states.next()
     mismatched.input.end()
     const afterClose = await states.next()
     const restarted = await openRelay(context, socketPath, null)
     fromExtension(restarted, EXTENSION_HELLO)
-    const answered = client.tab('closeTab', { tabId: 4 })
+    const answered = client.call(ACCOUNT, 'auth.test', {})
     await restarted.next()
-    fromExtension(restarted, { type: 'reply', id: 1, result: { tabId: 4 } })
+    fromExtension(restarted, { type: 'reply', id: 1, result: { ok: true } })
     await answered
 
     // Assert
@@ -1063,14 +1067,14 @@ describe('[client] Bridge client - handshake', () => {
     const extension = await openRelay(context, socketPath, null)
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
     const startedAt = Date.now()
-    const answered = client.tab('closeTab', { tabId: 4 })
+    const answered = client.call(ACCOUNT, 'auth.test', {})
 
     // Act - the extension says hello only after part of the call's budget went
     await delay(100)
     const greetedAt = Date.now()
     fromExtension(extension, EXTENSION_HELLO)
     const request = await extension.next()
-    fromExtension(extension, { type: 'reply', id: 1, result: { tabId: 4 } })
+    fromExtension(extension, { type: 'reply', id: 1, result: { ok: true } })
 
     // Assert
     assert.ok(typeof request === 'object' && request !== null && 'deadline' in request)
@@ -1082,7 +1086,7 @@ describe('[client] Bridge client - handshake', () => {
         deadline < greetedAt + REQUEST_TIMEOUT_MS
     )
 
-    assert.deepEqual(await answered, { tabId: 4 })
+    assert.deepEqual(await answered, { ok: true })
   })
 
   it('should abandon a call whose signal aborts during the handshake, sending nothing of it', async (context) => {
@@ -1092,7 +1096,7 @@ describe('[client] Bridge client - handshake', () => {
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
     const controller = new AbortController()
     const abandoned = client.call(ACCOUNT, 'auth.test', {}, controller.signal)
-    const kept = client.tab('closeTab', { tabId: 4 })
+    const kept = client.call(ACCOUNT, 'auth.test', {})
 
     // Act
     controller.abort()
@@ -1104,12 +1108,12 @@ describe('[client] Bridge client - handshake', () => {
 
     fromExtension(extension, EXTENSION_HELLO)
     const request = await extension.next()
-    fromExtension(extension, { type: 'reply', id: 1, result: { tabId: 4 } })
+    fromExtension(extension, { type: 'reply', id: 1, result: { ok: true } })
 
     // Assert
     assert.ok(typeof request === 'object' && request !== null && 'method' in request)
-    assert.equal(request.method, 'closeTab')
-    assert.deepEqual(await kept, { tabId: 4 })
+    assert.equal(request.method, 'slackCall')
+    assert.deepEqual(await kept, { ok: true })
   })
 
   it('should send listen only once the handshake completed, so no event or ack flows before', async (context) => {
@@ -1136,9 +1140,9 @@ describe('[client] Bridge client - send boundary', () => {
   it('should send nothing of a call whose signal aborts right after it was made on a ready connection', async (context) => {
     // Arrange - the connection is ready before the call
     const { client, extension } = await startClient(context)
-    const warmUp = client.tab('closeTab', { tabId: 4 })
+    const warmUp = client.call(ACCOUNT, 'auth.test', {})
     await extension.next()
-    fromExtension(extension, { type: 'reply', id: 1, result: { tabId: 4 } })
+    fromExtension(extension, { type: 'reply', id: 1, result: { ok: true } })
     await warmUp
     const controller = new AbortController()
 
@@ -1151,14 +1155,14 @@ describe('[client] Bridge client - send boundary', () => {
       message: 'The caller abandoned slackCall before it was sent',
     })
 
-    const next = client.tab('closeTab', { tabId: 5 })
+    const next = client.call(ACCOUNT, 'auth.test', {})
     const request = await extension.next()
-    fromExtension(extension, { type: 'reply', id: 2, result: { tabId: 5 } })
+    fromExtension(extension, { type: 'reply', id: 2, result: { ok: true } })
 
     // Assert
     assert.ok(typeof request === 'object' && request !== null && 'method' in request && 'id' in request)
-    assert.deepEqual([request.method, request.id], ['closeTab', 2])
-    assert.deepEqual(await next, { tabId: 5 })
+    assert.deepEqual([request.method, request.id], ['slackCall', 2])
+    assert.deepEqual(await next, { ok: true })
   })
 
   for (const [last, reason, isToldBack] of [
@@ -1187,7 +1191,7 @@ describe('[client] Bridge client - send boundary', () => {
       const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
 
       // Act
-      const diagnostic = await diagnosticOf(client.tab('closeTab', { tabId: 4 }))
+      const diagnostic = await diagnosticOf(client.call(ACCOUNT, 'auth.test', {}))
       await relay.received.next()
       const toldBack = isToldBack ? await relay.received.next() : null
       await drained()
@@ -1204,29 +1208,29 @@ describe('[client] Bridge client - send boundary', () => {
   it('should send nothing of a call whose deadline passed between the ready connection and the send', async (context) => {
     // Arrange - the connection is ready, and the clock is the test's from here
     const { client, extension } = await startClient(context)
-    const warmUp = client.tab('closeTab', { tabId: 4 })
+    const warmUp = client.call(ACCOUNT, 'auth.test', {})
     await extension.next()
-    fromExtension(extension, { type: 'reply', id: 1, result: { tabId: 4 } })
+    fromExtension(extension, { type: 'reply', id: 1, result: { ok: true } })
     await warmUp
     context.mock.timers.enable({ apis: ['Date'], now: Date.now() })
 
     // Act
-    const late = client.tab('closeTab', { tabId: 5 })
+    const late = client.call(ACCOUNT, 'auth.test', {})
     context.mock.timers.tick(REQUEST_TIMEOUT_MS)
 
     await assert.rejects(late, {
       name: 'BridgeError',
-      message: "The caller's deadline passed before closeTab was sent",
+      message: "The caller's deadline passed before slackCall was sent",
     })
 
     context.mock.timers.reset()
-    const next = client.tab('closeTab', { tabId: 6 })
+    const next = client.call(ACCOUNT, 'users.info', { user: 'U0EXAMPLE2' })
     const request = await extension.next()
-    fromExtension(extension, { type: 'reply', id: 2, result: { tabId: 6 } })
+    fromExtension(extension, { type: 'reply', id: 2, result: { ok: true } })
 
     // Assert
     assert.ok(typeof request === 'object' && request !== null && 'params' in request)
-    assert.deepEqual(request.params, { tabId: 6 })
-    assert.deepEqual(await next, { tabId: 6 })
+    assert.deepEqual(request.params, { account: ACCOUNT, method: 'users.info', params: { user: 'U0EXAMPLE2' } })
+    assert.deepEqual(await next, { ok: true })
   })
 })

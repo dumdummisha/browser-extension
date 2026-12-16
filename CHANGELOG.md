@@ -4,6 +4,16 @@ Changes that matter to someone who runs or builds on Misha Browser. The format f
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-16
+
+### Removed
+
+- **Everything but the Slack transport:** the extension is Slack-only. Its manifest asks for `nativeMessaging`, `scripting`, `alarms` and `unlimitedStorage`, and for host access to `https://app.slack.com/*` and `https://files.slack.com/*` only: `tabs`, `webRequest`, `downloads` and `<all_urls>` are gone. The tab commands, the browser and desktop tools (`tab_*`, `macos_*`), the `misha-browser-mcp` server and its bin, the `misha-browser/modules` export, `BridgeClient.tab()` and the dependencies `@modelcontextprotocol/sdk` and `robot-ts` are removed. The Slack transport check (the status's `parity`) is removed with `webRequest`, which was its only source.
+
+### Upgrading
+
+- **To protocol revision 4:** the status no longer carries `parity`, and the extension knows no tab method. Update the app (with its native host and client) and the extension together, click Reload on the extension's card on the browser's extensions page, then restart the browser so a new native host starts. Chrome asks for no new permission: the extension's permissions only shrink.
+
 ## 0.2.0 - 2026-12-01
 
 ### Changed

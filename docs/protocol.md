@@ -48,4 +48,4 @@ The [security model](security.md) states what this transport reads, writes and k
 Two details matter to a caller:
 
 - The client's `bridgeState()` and `onBridgeState` report the connection's state and the latest incompatibility, apart from Slack's status. The incompatibility is kept until a later handshake succeeds.
-- `nativeHostManifest` takes the id that `extensionId` reads from an extension folder's manifest key. The app uses these helpers to recognize exactly the installer's files before it removes them.
+- `nativeHostManifest` takes the id that `extensionId` reads from an extension folder's manifest key.

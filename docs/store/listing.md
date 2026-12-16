@@ -6,7 +6,7 @@ The text for the listing's description field, from the line below the rule.
 
 Misha Browser has one purpose: to connect the Misha app on your own Mac to the Slack you are signed in to in your browser.
 
-It works through a small program on your Mac, its native host, which the browser starts and which passes messages between the extension and the Misha app on the same Mac. The extension has no server of its own. The Misha app, a Mac companion that needs an invite, carries Slack through it: the extension reads new messages in your signed-in Slack tab and makes a fixed list of Slack calls there for the app. This transport runs on its own while the app is connected, not only when you ask for something.
+It works through a small program on your Mac, its native host, which the browser starts and which passes messages between the extension and the Misha app on the same Mac. The extension has no server of its own. The Misha app, a Mac companion, carries Slack through it: the extension reads new messages in your signed-in Slack tab and makes a fixed list of Slack calls there for the app. This transport runs on its own while the app is connected, not only when you ask for something.
 
 The extension has access to Slack's web app and Slack's file host only. It reads no other site and no other tab, and monitors no requests across the browser: in Slack's own pages it watches Slack's real-time connection for new messages and reads the addresses of Slack's own requests, keeping only a few session fields.
 

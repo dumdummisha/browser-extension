@@ -93,7 +93,7 @@ pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm test
 ## Related repositories
 
 - [dumdummisha/docs](https://github.com/dumdummisha/docs): the documentation site at [docs.dumdummisha.ai](https://docs.dumdummisha.ai), including the Misha app's setup, privacy policy and architecture.
-- [dumdummisha/desktop-downloads](https://github.com/dumdummisha/desktop-downloads): signed Misha desktop builds and the app's update feed.
+- [dumdummisha/desktop-downloads](https://github.com/dumdummisha/desktop-downloads): signed Misha desktop builds. Its update feed served the old app; the current Misha app does not update itself.
 
 ## Licence
 

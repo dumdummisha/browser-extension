@@ -63,9 +63,9 @@ Each section is written to be pasted into the store's justification field for th
 
 **Capability:** Exempts the extension's own storage from Chrome's quota and from eviction under storage pressure.
 
-**Justification:** The Slack transport keeps its pending queue in IndexedDB, in the extension's own origin: each new Slack message waits there until the Misha app confirms it saved it, so a message the database stored survives a service worker or browser restart. Without this permission Chrome may evict the extension's IndexedDB under storage pressure, taking the queued messages and the count of lost ones with it.
+**Justification:** The Slack transport keeps its pending queue in IndexedDB, in the extension's own origin: each new Slack message waits there until the Misha app acknowledges it, so a message the database stored survives a service worker or browser restart. Without this permission Chrome may evict the extension's IndexedDB under storage pressure, taking the queued messages and the count of lost ones with it.
 
-**When data flows:** On a Slack tab, automatic. A new message is stored as soon as a Slack tab's capture hands it over, and removed when the Misha app acknowledges it, which the app does only after saving it on its side. While writes to the database fail, a new message is held in the service worker's memory instead and forwarded from there without being stored. When the service worker starts and finds another version in the extension's folder than the one it runs, it reads its reload record, and updates it right before it attempts an automatic reload of the extension.
+**When data flows:** On a Slack tab, automatic. A new message is stored as soon as a Slack tab's capture hands it over, and removed when the Misha app acknowledges it. The app acknowledges every message it has handled, including those it skips, such as messages from before it started, while it is paused or for an account it does not answer as. While writes to the database fail, a new message is held in the service worker's memory instead and forwarded from there without being stored. When the service worker starts and finds another version in the extension's folder than the one it runs, it reads its reload record, and updates it right before it attempts an automatic reload of the extension.
 
 **Limits:**
 
@@ -87,7 +87,7 @@ Each section is written to be pasted into the store's justification field for th
 
 **Limits:**
 
-- The extension's host access covers `https://app.slack.com` and `https://files.slack.com` and no other site. It finds, probes and scripts only tabs on `https://app.slack.com`, never a page on `files.slack.com`.
+- The extension's host access covers `https://app.slack.com` and `https://files.slack.com` and no other site. Its query for Slack tabs asks for tabs on `https://app.slack.com` only, and it injects its relay script only into a document it has verified to be a page on `https://app.slack.com`.
 - The extension reads the localStorage of no page but Slack's, where its own code reads the saved client state and Slack's activity-session entry for the workspace (see `scripting`), and it never reads the cookie store.
 
 ### Host permission `https://files.slack.com/*`

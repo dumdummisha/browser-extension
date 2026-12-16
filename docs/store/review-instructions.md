@@ -1,6 +1,6 @@
 # Review instructions
 
-The text for the dashboard's test instructions, from the line below the rule. This repository holds no credential, and a reviewer gets a valid invite like anyone else.
+The text for the dashboard's test instructions, from the line below the rule. This repository holds no credential.
 
 Submit only once the Misha app the reviewer downloads ships the extension build that carries the store item's public key ([`owner-checklist.md`](owner-checklist.md), "The id"). Until then part B cannot connect: a copy installed from the store has the store item's id, while the app's helper registers only the id of the extension build the app ships.
 
@@ -18,14 +18,14 @@ Misha Browser is the browser end of the Misha app, which runs on the user's own 
 
 1. Install Misha Browser from this listing. Its toolbar button is titled "Misha Browser" and does nothing when clicked, since the extension has no popup.
 2. Without the native host, the extension tries to connect when its service worker starts and again on a 30-second alarm schedule, which Chrome may delay. Each attempt fails; the extension shows no badge and opens nothing. To watch it, open `chrome://extensions`, turn on Developer mode and click "service worker" under Misha Browser. The service worker sends no network request of its own: the Slack calls it makes for the Misha app run inside the Slack page, and only when the app asks for one.
-3. In a tab at https://app.slack.com, sign in to [Slack test workspace] as [test account] and post a message in your own DM (the conversation with yourself). The extension takes new messages from the Slack page and keeps each one until the Misha app confirms it saved it. In the service worker's DevTools, open Application, then IndexedDB, `misha-pending-queue`, `pending-events`: the message is there with the account it came to, cut down to the fields the privacy fields list (ids, timestamps and the text). Without the app it stays there.
+3. In a tab at https://app.slack.com, sign in to [Slack test workspace] as [test account] and post a message in your own DM (the conversation with yourself). The extension takes new messages from the Slack page and keeps each one until the Misha app acknowledges it. In the service worker's DevTools, open Application, then IndexedDB, `misha-pending-queue`, `pending-events`: the message is there with the account it came to, cut down to the fields the privacy fields list (ids, timestamps and the text). Without the app it stays there.
 
 The rest needs the Misha app.
 
 **B. With the Misha app on a Mac**
 
 1. On a Mac running a recent macOS, with Chrome and Misha Browser from part A, download the signed Misha app from [link to the reviewer's build] and open it.
-2. At every start the app installs the native host itself: it writes the host's launcher and registers it with Chrome and Brave for this extension's id only. There is nothing to click for it.
+2. At every start the app installs the native host itself: it writes the host's launcher and registers it with Chrome or Brave, wherever a profile of either exists, for this extension's id only. There is nothing to click for it.
 3. **Which AI should answer in Slack?**: pick Claude Code or OpenCode, signed in on the Mac ([how the reviewer signs in]), then click **Continue**.
 4. **Add my extension to your browser.**: Misha Browser is already installed from this listing, so skip the steps shown. The app moves on by itself once the extension connects. The extension retries on a 30-second alarm schedule, which Chrome may delay, so allow longer than that.
 5. **Open Slack in the browser with my extension.**: with the Slack tab from part A still signed in, the app moves on by itself, or asks **Which Slack account should I answer as?** when it sees several; pick the test account.

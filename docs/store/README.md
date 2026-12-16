@@ -56,7 +56,7 @@ The dashboard holds at most 1000 characters in each text field; `pnpm run disclo
 
 ## Review instructions
 
-[`review-instructions.md`](review-instructions.md) holds the text for the reviewers, with the places the owner fills in before submission.
+[`review-instructions.md`](review-instructions.md) holds the text for the dashboard's additional instructions field and the full steps it points to. The reviewer needs no Misha app and no account from us: the native host installs from this repository, `pnpm run review` drives the extension as the app would, and the reviewer signs in to a Slack workspace of their own.
 
 ## Screenshots
 
@@ -67,4 +67,4 @@ Chrome's [Supplying Images](https://developer.chrome.com/docs/webstore/images) p
 
 ## Owner decisions before submission
 
-[`owner-checklist.md`](owner-checklist.md) lists, in order, what only the owner can do in the dashboard: the publisher account and its trader or non-trader status, the store item's public key handed back so the app ships the same id, the reviewer's build and test accounts named in `review-instructions.md`, and the approvals to upload the archive, to submit it for review with automatic publishing turned off, and, separately, to publish it.
+[`owner-checklist.md`](owner-checklist.md) lists, in order, what only the owner can do in the dashboard: the publisher account and its trader or non-trader status, the store item's public key handed back so the app ships the same id, the review instructions, and the approvals to upload the archive, to submit it for review with automatic publishing turned off, and, separately, to publish it.

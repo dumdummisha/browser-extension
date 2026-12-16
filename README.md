@@ -71,13 +71,14 @@ The Misha app builds on these entry points of the `misha-browser` package:
 
 ## What the repository holds
 
-| Part          | Folder                                  | Purpose                                                               |
-| ------------- | --------------------------------------- | --------------------------------------------------------------------- |
-| Wire protocol | `src/protocol/`                         | How the extension, the native host and its clients talk to each other |
-| Extension     | `src/extension/`, `src/service-worker/` | The Manifest V3 extension: the Slack transport                        |
-| Native host   | `src/host/`                             | Carries traffic between the extension and processes on the same Mac   |
-| Client        | `src/client/`                           | A Node client for the host's socket                                   |
-| Store packet  | `docs/store/`                           | What the Chrome Web Store listing will need                           |
+| Part          | Folder                                  | Purpose                                                                        |
+| ------------- | --------------------------------------- | ------------------------------------------------------------------------------ |
+| Wire protocol | `src/protocol/`                         | How the extension, the native host and its clients talk to each other          |
+| Extension     | `src/extension/`, `src/service-worker/` | The Manifest V3 extension: the Slack transport                                 |
+| Native host   | `src/host/`                             | Carries traffic between the extension and processes on the same Mac            |
+| Client        | `src/client/`                           | A Node client for the host's socket                                            |
+| Store packet  | `docs/store/`                           | What the Chrome Web Store listing will need                                    |
+| Store review  | `src/review/`                           | `pnpm run review`: drives the extension through the host without the Misha app |
 
 ## Development
 
@@ -88,7 +89,7 @@ pnpm install
 pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm test
 ```
 
-[The store packet](docs/store/README.md) covers `pnpm run store-archive` and `pnpm run render-icons`.
+[The store packet](docs/store/README.md) covers `pnpm run store-archive` and `pnpm run render-icons`, and [the review instructions](docs/store/review-instructions.md) `pnpm run review`.
 
 ## Related repositories
 

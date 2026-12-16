@@ -5,10 +5,10 @@ import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { temporaryDirectory } from '../module/testing.js'
 import { NATIVE_HOST_NAME } from '../protocol/messages.js'
 import { extensionIdFromKey } from './extension-id.js'
 import { nativeHostManifest } from './launcher.js'
+import { temporaryDirectory } from './testing.js'
 
 const INSTALLER = fileURLToPath(new URL('install.js', import.meta.url))
 // The id of this package's own extension, as the README states it: the installer must not name it for another folder.

@@ -13,7 +13,6 @@ import {
   countedOpenFactory,
   emit,
   fakeFolder,
-  fakeWebRequest,
   HOST_HELLO,
   type IChromeEvent,
   type IControlledRecord,
@@ -127,7 +126,6 @@ const fakeChrome = (state: IFakeChrome): object => ({
     onUpdated: chromeEvent(),
   },
   scripting: { executeScript: () => Promise.reject(new Error('No tab in this test runs a script')) },
-  webRequest: fakeWebRequest(),
   alarms: { create: () => Promise.resolve(), onAlarm: state.onAlarm },
 })
 
@@ -266,7 +264,7 @@ describe('[service-worker] Native link - version check at start', () => {
     assert.ok(failure instanceof Error)
     assert.match(
       failure.message,
-      /^The extension's folder holds version 99\.0\.0, for which an automatic reload was already attempted, but its service worker still runs 0\.2\.0\./u
+      /^The extension's folder holds version 99\.0\.0, for which an automatic reload was already attempted, but its service worker still runs 0\.3\.0\./u
     )
   })
 

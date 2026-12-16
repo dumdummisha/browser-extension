@@ -106,6 +106,36 @@ describe('[service-worker] Borrowed query - from a client call', () => {
     assert.ok(secrets.every((secret) => !JSON.stringify(borrowed).includes(secret)))
   })
 
+  it("should borrow no value of a field's form that holds a secret's shape, glued to other text or in another case", () => {
+    // Arrange - token-shaped samples are assembled at run time, so the repository holds nothing a secret scanner flags
+    const secretShaped = [
+      ['xoxc', '2048', '4096', 'aBcDeFgHiJkLmNoP'].join('-'),
+      ['xapp', '1', 'A0123456789', 'abcdef0123456789'].join('-'),
+      ['ghp', 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5'].join('_'),
+      ['AKIA', 'Z7Q2M4N6P8R0T2V4'].join(''),
+      ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJleGFtcGxlIn0', 'c2lnbmF0dXJlLXZhbHVl'].join('.'),
+      ['sk', 'ant', 'api03', 'aBcDeFgHiJkLmNoPqRsTuV'].join('-'),
+      ['AIza', 'Sy0123456789abcdefghijklmnopqrstuvw'].join(''),
+      ['session', ['xoxd', '1024', 'zYxWvUtSrQpOnMlK'].join('-')].join('_'),
+      ['XOXB', '1024', '2048', 'ZYXWVUTSRQPONMLK'].join('-'),
+    ]
+
+    const borrowedCsid = (csid: string): boolean | undefined => {
+      const url = new URL(
+        'https://example.slack.com/api/conversations.history?_x_id=0f1e2d3c-1794900000.100&slack_route=T0EXAMPLE1'
+      )
+      url.searchParams.append('_x_csid', csid)
+
+      return borrowedQueryOf(url)?.some(([name]) => name === '_x_csid')
+    }
+
+    // Act
+    const borrowed = ['a1b2c3d4.e5', ...secretShaped].map(borrowedCsid)
+
+    // Assert
+    assert.deepEqual(borrowed, [true, ...secretShaped.map(() => false)])
+  })
+
   it('should borrow nothing from a request that is no Web API call of the client', () => {
     // Arrange
     const urls = [
@@ -116,6 +146,10 @@ describe('[service-worker] Borrowed query - from a client call', () => {
       'http://example.slack.com/api/client.counts?_x_id=0f1e2d3c-1794900000.100&slack_route=T0EXAMPLE1',
       'https://example.slack.com.attacker.example/api/client.counts?_x_id=0&slack_route=T0EXAMPLE1',
       'https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/notes.txt?_x_id=0&slack_route=T0EXAMPLE1',
+      'https://example.slack.com/api/?_x_id=0f1e2d3c-1794900000.100&slack_route=T0EXAMPLE1',
+      'https://example.slack.com/api/client?_x_id=0f1e2d3c-1794900000.100&slack_route=T0EXAMPLE1',
+      'https://example.slack.com/api/client.counts/more?_x_id=0f1e2d3c-1794900000.100&slack_route=T0EXAMPLE1',
+      'https://example.slack.com:8443/api/client.counts?_x_id=0f1e2d3c-1794900000.100&slack_route=T0EXAMPLE1',
     ]
 
     // Act

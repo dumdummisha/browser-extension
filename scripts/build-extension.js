@@ -6,6 +6,7 @@ const SOURCE_DIR = 'src/extension'
 const EXTENSION_DIR = 'dist/extension'
 const STORE_ARCHIVE_DIR = 'dist/store-archive'
 
+// The build and store-archive scripts empty dist/ before tsc, so no module deleted from src/ survives there (package.json).
 // tsc compiles the extension's modules for the type check, and the build helpers this script imports; Chrome loads
 // bundles instead, since its service worker cannot resolve the packages they import and content scripts cannot be
 // modules. The folder holds only what the manifest names, next to the manifest itself, which gets the package.json

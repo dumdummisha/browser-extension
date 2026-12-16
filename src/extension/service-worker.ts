@@ -45,7 +45,6 @@ import { attachRelay, type IRelayScripting, probeRelay, RelayProbeSchema } from 
 import { decideInRecord, openReloadRecord } from '../service-worker/reload-record.js'
 import { type PacedSend, paceGapMs, RequestPace } from '../service-worker/request-pace.js'
 import { serially } from '../service-worker/serially.js'
-import { type ISlackPage, SlackClientObserver } from '../service-worker/slack-client-observer.js'
 import {
   fetchSlackFile,
   type SlackDownloadFailure,
@@ -53,7 +52,7 @@ import {
 } from '../service-worker/slack-download.js'
 import { slackEventOf } from '../service-worker/slack-frame.js'
 import {
-  isAnsweredBySlack,
+  type ISlackPage,
   isNothingSent,
   runSlackPageCommand,
   type SlackPageCommand,
@@ -69,17 +68,14 @@ import {
   RELAY_RUNNING_KEY,
   RELAY_SCRIPT,
   SLACK_ORIGIN,
-  SLACK_REQUEST_URLS,
   SLACK_TAB_URL,
 } from './config.js'
-import { startTabTracking, TAB_HANDLERS } from './tab-commands.js'
 
-// The service worker: the native port to the host, the pending queue and its forwarding, the status, the Slack bridge
-// methods, each run for the account it names only while a Slack tab is signed in as it, at a person's pace
-// (request-pace.ts): a Web API call and an upload in that tab, a private file's download from the worker itself; and the
-// tab commands of the browser tools (tab-commands.ts). What the page reports is data: it becomes events and status,
-// never a native command, and the client query its relay holds only shapes the envelope of a Web API call the Misha
-// app asked for (callSlack).
+// The service worker: the native port to the host, the pending queue and its forwarding, the status, and the Slack
+// bridge methods, each run for the account it names only while a Slack tab is signed in as it, at a person's pace
+// (request-pace.ts): a Web API call and an upload in that tab, a private file's download from the worker itself. What
+// the page reports is data: it becomes events and status, never a native command, and the client query its relay holds
+// only shapes the envelope of a Web API call the Misha app asked for (callSlack).
 
 // zod compiles its parsers with new Function unless told not to, and an extension's CSP refuses that.
 z.config({ jitless: true })
@@ -135,18 +131,6 @@ const uploads = new Map<string, Map<number, string>>()
 
 // Every request the transport sends Slack, at a person's pace.
 const pace = new RequestPace(() => paceGapMs(Math.random))
-
-// What Slack's client sends from its own pages, beside the requests the transport sends there.
-const clientObserver = new SlackClientObserver(SLACK_ORIGIN, () => {
-  void pushStatus()
-})
-
-const SLACK_REQUESTS: chrome.webRequest.RequestFilter = { urls: SLACK_REQUEST_URLS, types: ['xmlhttprequest'] }
-
-// Where a request the observer may have taken can end: anywhere, since Chrome matches a filter against the request's
-// address at each event, and a redirect can carry a request of Slack's page off Slack's hosts, where SLACK_REQUESTS
-// would never report its end. The extension's host access covers every address (manifest.json host_permissions).
-const REQUEST_ENDINGS: chrome.webRequest.RequestFilter = { urls: ['<all_urls>'], types: ['xmlhttprequest'] }
 
 const slackTabs = async (): Promise<IdentifiedTab[]> =>
   (await chrome.tabs.query({ url: SLACK_TAB_URL })).filter((tab): tab is IdentifiedTab => tab.id !== undefined)
@@ -323,15 +307,7 @@ const signedInPages = async (account: SlackAccount): Promise<ISlackPage[]> => {
   )
 }
 
-// A command for a page, and what its request is known by while it runs (slack-request-shape.ts requestKeyOf).
-interface IPageRequest {
-  readonly key: string
-  readonly command: SlackPageCommand
-}
-
-// Runs the request's command in the page's document and in no other: one the tab has navigated to since fails the
-// injection. While it runs, the observer takes the request it sends as Misha's, never as one of the client's, and checks
-// it once the command settled.
+// Runs the command in the page's document and in no other: one the tab has navigated to since fails the injection.
 // The command is handed to the page with nothing asynchronous before it, so the pace's check that its caller still
 // waits comes right before the hand-off, from which the pace counts the request as sent (request-pace.ts). unsent: tells
 // the pace that the page's result, read, shows nothing went out to Slack. A page that held no client query for the
@@ -339,34 +315,24 @@ interface IPageRequest {
 // other-account, so inSlackTab can try the next page; every other failure is thrown.
 const requestInPage = async (
   page: ISlackPage,
-  { key, command }: IPageRequest,
+  command: SlackPageCommand,
   unsent: () => void
 ): Promise<SlackPageResult> => {
-  // Only a Web API call's key, its fresh request id, is this request's alone; an upload's is the address it posts to.
-  const release = clientObserver.exclude(page, key, command.kind === 'call')
-  let isAnswered = false
-
-  try {
-    const { answered } = await injected({ tabId: page.tabId, documentIds: [page.documentId] }, command)
-    const result = readPageResult(page.tabId, answered)
-    if (isNothingSent(result)) {
-      unsent()
-    }
-
-    isAnswered = isAnsweredBySlack(result)
-
-    return isUnqueried(result) ? result : unlessFailed(page.tabId, command, result)
-  } finally {
-    release(isAnswered)
+  const { answered } = await injected({ tabId: page.tabId, documentIds: [page.documentId] }, command)
+  const result = readPageResult(page.tabId, answered)
+  if (isNothingSent(result)) {
+    unsent()
   }
+
+  return isUnqueried(result) ? result : unlessFailed(page.tabId, command, result)
 }
 
 const isUnqueried = (result: SlackPageResult): boolean =>
   result.kind === 'failed' && result.failure === 'no-client-query'
 
-// What a page needs before its turn to send: the function that builds its request inside send, or null when the page
+// What a page needs before its turn to send: the function that builds its command inside send, or null when the page
 // cannot send it, which skips the page without handing it anything.
-type PageRequestPreparation = (page: ISlackPage) => Promise<(() => IPageRequest) | null>
+type PageRequestPreparation = (page: ISlackPage) => Promise<(() => SlackPageCommand) | null>
 
 // No page answered a request: the tabs skipped as needing a reload, and those whose page held no client query for the
 // workspace.
@@ -397,13 +363,13 @@ const inSlackTab = async (
   const unqueriedTabs: number[] = []
 
   for (const page of await signedInPages(account)) {
-    const requestFor = await prepare(page)
-    if (requestFor === null) {
+    const commandFor = await prepare(page)
+    if (commandFor === null) {
       reloadTabs.push(page.tabId)
       continue
     }
 
-    const result = await send((unsent) => requestInPage(page, requestFor(), unsent))
+    const result = await send((unsent) => requestInPage(page, commandFor(), unsent))
     if (isUnqueried(result)) {
       unqueriedTabs.push(page.tabId)
     } else if (result.kind !== 'other-account') {
@@ -440,7 +406,7 @@ const callPreparation =
         ])
       )
 
-      return { key: requestId, command: { kind: 'call', account, method, params, queries, deadline } }
+      return { kind: 'call', account, method, params, queries, deadline }
     }
   }
 
@@ -563,12 +529,9 @@ const uploadToSlack = (
     const { href } = ticket.uploadUrl
     const { filename } = params
 
-    const bytesRequest: IPageRequest = {
-      key: href,
-      command: { kind: 'upload', account, uploadUrl: href, filename, chunks, deadline },
-    }
+    const bytesCommand: SlackPageCommand = { kind: 'upload', account, uploadUrl: href, filename, chunks, deadline }
 
-    const uploaded = await send((unsent) => requestInPage(answered.page, bytesRequest, unsent))
+    const uploaded = await send((unsent) => requestInPage(answered.page, bytesCommand, unsent))
 
     return preparedUploadOf(uploaded, ticket.fileId)
   })
@@ -748,8 +711,6 @@ const slackHandlers: Handlers = {
   },
 }
 
-const handlers = { ...slackHandlers, ...TAB_HANDLERS }
-
 const writer = new PendingQueueWriter(() => openPendingQueue(indexedDB), {
   onRestored: (events) => {
     for (const event of events) {
@@ -788,7 +749,6 @@ const statusSnapshot = async (): Promise<BridgeStatus> => {
     identities: identities.filter((identity) => identity !== null),
     captures,
     queue: writer.health(),
-    parity: clientObserver.parity(),
   }
 }
 
@@ -863,7 +823,7 @@ const onHostFrame = (link: INativeLink, running: Map<number, IRunningRequest>, f
         credit: (index, signal) => request.credit.wait(index, signal),
       }
 
-      void answerRequest(handlers, frame, request.controller.signal, parts).then((reply) => {
+      void answerRequest(slackHandlers, frame, request.controller.signal, parts).then((reply) => {
         running.delete(frame.id)
         postOn(link, reply)
       })
@@ -1072,41 +1032,6 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
   return true
 })
 
-// The listeners register when the service worker starts, as Chrome needs them to wake the worker. Chrome hands each
-// request's body and headers (the token and the cookie among them) to the listeners, which keep only what the
-// observer's rules keep (slack-request-shape.ts). extraHeaders adds the headers the browser sets itself.
-chrome.webRequest.onBeforeRequest.addListener(
-  (details) => {
-    clientObserver.requestStarted(details)
-  },
-  SLACK_REQUESTS,
-  ['requestBody']
-)
-
-chrome.webRequest.onSendHeaders.addListener(
-  (details) => {
-    clientObserver.headersSent(details)
-  },
-  SLACK_REQUESTS,
-  ['requestHeaders', 'extraHeaders']
-)
-
-// Chrome's webRequest reference guarantees onCompleted or onErrorOccurred as a request's last event, except for a
-// request redirected to a data: URL, whose last event is onBeforeRedirect, so that redirect ends it too.
-chrome.webRequest.onCompleted.addListener(({ requestId }) => {
-  clientObserver.requestEnded(requestId)
-}, REQUEST_ENDINGS)
-
-chrome.webRequest.onErrorOccurred.addListener(({ requestId }) => {
-  clientObserver.requestEnded(requestId)
-}, REQUEST_ENDINGS)
-
-chrome.webRequest.onBeforeRedirect.addListener(({ requestId, redirectUrl }) => {
-  if (redirectUrl.startsWith('data:')) {
-    clientObserver.requestEnded(requestId)
-  }
-}, REQUEST_ENDINGS)
-
 chrome.tabs.onRemoved.addListener(() => {
   void pushStatus()
 })
@@ -1117,7 +1042,6 @@ chrome.tabs.onUpdated.addListener((_tabId, change, tab) => {
   }
 })
 
-startTabTracking()
 void chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: RECONNECT_PERIOD_MINUTES })
 chrome.alarms.onAlarm.addListener(connectOnceChecked)
 void writer.recover()

@@ -1,5 +1,3 @@
-import { VALUE_SHAPES } from './request-redaction.js'
-
 // The query of Slack's client the transport borrows for its Web API calls, and the rules every value it keeps follows.
 // A projection made where a URL is read, before anything keeps it: only the fields named here keep a value, each only in
 // the form it must have; every other value (the token, a call's arguments) is dropped where it is read. It imports no
@@ -8,12 +6,12 @@ import { VALUE_SHAPES } from './request-redaction.js'
 
 // A workspace's Web API: https://<workspace>.slack.com/api/<method>, or <workspace>.enterprise.slack.com in an
 // Enterprise Grid, the address the page command posts to (slack-page.ts).
-export const SLACK_API_HOSTNAME = /^[a-z0-9][a-z0-9-]*(?:\.enterprise)?\.slack\.com$/u
-const SLACK_API_PATH = /^\/api\/(?<method>[a-z][A-Za-z]*(?:\.[A-Za-z]+)+)$/u
+const SLACK_API_HOSTNAME = /^[a-z0-9][a-z0-9-]*(?:\.enterprise)?\.slack\.com$/u
+const SLACK_API_PATH = /^\/api\/[a-z][A-Za-z]*(?:\.[A-Za-z]+)+$/u
 
 // The query fields of a Slack client's Web API call that belong to the request itself: a request id, and the attempt.
 // Misha's request fills them with a fresh id in the client's form and 0, since the extension never retries.
-export const REQUEST_ID_FIELD = '_x_id'
+const REQUEST_ID_FIELD = '_x_id'
 const RETRIES_FIELD = '_x_num_retries'
 const FIRST_ATTEMPT = '0'
 const ROUTE_FIELD = 'slack_route'
@@ -30,8 +28,8 @@ const ROUTE_FIELD = 'slack_route'
 //   client's latest call carried, so its value is the client's as of that call, not as of Misha's.
 // - _x_frontend_build_type is the page's build: current, or next with an optional number from 2 to 999, a hyphen and
 //   4 to 40 lower-case hex digits, the forms the client itself accepts.
-// The client also writes fields this list lacks, so the transport check shows each as missing from Misha's request
-// whenever the client's request carries it: force_agentic_ia and force_agentic_ia_experimental under a local
+// The client also writes fields this list lacks, which Misha's request therefore leaves out whenever the client's
+// request carries them: force_agentic_ia and force_agentic_ia_experimental under a local
 // override, feature_*, force_*, country* and _x_fail_apis copied from the page's address, and _x_b3_traceid,
 // _x_b3_spanid and _x_b3_sampled on a traced call. _x_reason, which names the action behind one call of the client,
 // is never borrowed.
@@ -51,36 +49,52 @@ const BORROWED_QUERY_FORMS: Readonly<Record<string, RegExp>> = {
 // request's own fields by name only (a null value), filled for each request.
 export type BorrowedQuery = readonly (readonly [name: string, value: string | null])[]
 
-// The Web API method a request calls on a workspace's API; null for any other request.
-export const apiMethodOf = (url: URL): string | null =>
-  url.protocol === 'https:' && url.port === '' && SLACK_API_HOSTNAME.test(url.hostname)
-    ? (SLACK_API_PATH.exec(url.pathname)?.groups?.method ?? null)
-    : null
+// Whether a request calls a Web API method on a workspace's API.
+const isApiCall = (url: URL): boolean =>
+  url.protocol === 'https:' &&
+  url.port === '' &&
+  SLACK_API_HOSTNAME.test(url.hostname) &&
+  SLACK_API_PATH.test(url.pathname)
 
-// The shapes of known secrets the redaction finds (request-redaction.ts), found anywhere in a text and in any letter
-// case: without the word boundaries the redaction matches them at, since a name or value may glue a secret to what
-// comes before or after it (_x_<token>_suffix), and case-insensitive, since a header name and the content type are kept
-// lower-cased, which changes a mixed-case prefix (AIza, eyJ). The catalog holds \b only as a word boundary.
-const WORD_BOUNDARY = String.raw`\b`
-const EMBEDDED_SECRET_SHAPES = VALUE_SHAPES.map((shape) => new RegExp(shape.source.replaceAll(WORD_BOUNDARY, ''), 'iu'))
+// Values shaped like a known secret, found anywhere in a borrowed field's value and in any letter case: a value may glue
+// a secret to what comes before or after it (_x_<token>_suffix). Only shapes a borrowed field's form can hold are here:
+// none of the forms takes whitespace, so a PEM block or a Bearer value never gets this far.
+const SECRET_SHAPES: readonly RegExp[] = [
+  // Every Slack xox token type: bot (xoxb), user (xoxp), app configuration (xoxa), refresh (xoxe), and the web
+  // client's session token (xoxc) and cookie (xoxd).
+  /xox[a-z]-[\w-]{10,}/iu,
+  // Slack app-level token.
+  /xapp-[\w-]{10,}/iu,
+  // GitHub classic personal (ghp), OAuth (gho), user-to-server (ghu), server-to-server (ghs) and refresh (ghr) tokens.
+  /gh[opsur]_[A-Za-z0-9]{36,}/iu,
+  // GitHub fine-grained personal access token.
+  /github_pat_\w{22,}/iu,
+  // AWS access key id, long-term (AKIA) or temporary (ASIA).
+  /(?:AKIA|ASIA)[A-Z0-9]{16}/iu,
+  // Anthropic, then OpenAI API keys (legacy sk-, project sk-proj- and service account sk-svcacct- keys).
+  /sk-ant-[\w-]{20,}/iu,
+  /sk-[\w-]{20,}/iu,
+  // Google API key and OAuth access token.
+  /AIza[\w-]{35}/iu,
+  /ya29\.[\w-]{20,}/iu,
+  // JSON Web Token: three base64url segments, the header's {" encoded as eyJ.
+  /eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}/iu,
+]
 
-export const holdsSecret = (text: string): boolean => EMBEDDED_SECRET_SHAPES.some((shape) => shape.test(text))
+const holdsSecret = (text: string): boolean => SECRET_SHAPES.some((shape) => shape.test(text))
 
-// The value when forms lists the field and the value is of its form, and holds nothing shaped like a secret; null
-// otherwise.
-export const formedValue = (forms: Readonly<Record<string, RegExp>>, name: string, value: string): string | null => {
-  const form = Object.hasOwn(forms, name) ? forms[name] : undefined
+// Whether the field is a borrowed one, its value is of its form, and the value holds nothing shaped like a secret.
+const isBorrowable = (name: string, value: string): boolean => {
+  const form = Object.hasOwn(BORROWED_QUERY_FORMS, name) ? BORROWED_QUERY_FORMS[name] : undefined
 
-  return form?.test(value) === true && !holdsSecret(value) ? value : null
+  return form?.test(value) === true && !holdsSecret(value)
 }
-
-const isBorrowable = (name: string, value: string): boolean => formedValue(BORROWED_QUERY_FORMS, name, value) !== null
 
 // The query a client's Web API call lends the transport, whatever method it calls; null for a request that is no Web
 // API call, or one with no request id or no workspace route, so no call of the client's to borrow from.
 export const borrowedQueryOf = (url: URL): BorrowedQuery | null => {
   const route = url.searchParams.get(ROUTE_FIELD)
-  const isClientCall = apiMethodOf(url) !== null && url.searchParams.has(REQUEST_ID_FIELD)
+  const isClientCall = isApiCall(url) && url.searchParams.has(REQUEST_ID_FIELD)
   if (!isClientCall || route === null || !isBorrowable(ROUTE_FIELD, route)) {
     return null
   }

@@ -45,27 +45,27 @@ const isSettled = async (promise: Promise<unknown>): Promise<boolean> => {
 }
 
 describe('[service-worker] Bridge requests - answers', () => {
-  it('should answer a failing tab command with its error and still answer the Slack call after it', async () => {
+  it('should answer a handler that throws or rejects with its error and still answer the Slack call after it', async () => {
     // Arrange
     const handlers: Record<string, RequestHandler> = {
       slackCall: () => ({ ok: true }),
-      locate: () => {
-        throw new Error('Element 12 is not on the page any more. Call tab_read for fresh refs.')
+      slackUploadPrepare: () => {
+        throw new Error('The chunks pushed for upload u1 do not add up to 10 bytes')
       },
-      settle: () => Promise.reject(new Error('No tab with id: 9.')),
+      slackDownload: () => Promise.reject(new Error('Slack refused the file (HTTP 403)')),
     }
 
     // Act
     const replies = await Promise.all([
-      answerRequest(handlers, request(1, 'locate'), signal, PARTS),
-      answerRequest(handlers, request(2, 'settle'), signal, PARTS),
+      answerRequest(handlers, request(1, 'slackUploadPrepare'), signal, PARTS),
+      answerRequest(handlers, request(2, 'slackDownload'), signal, PARTS),
       answerRequest(handlers, request(3, 'slackCall'), signal, PARTS),
     ])
 
     // Assert
     assert.deepEqual(replies, [
-      { type: 'reply', id: 1, error: 'Element 12 is not on the page any more. Call tab_read for fresh refs.' },
-      { type: 'reply', id: 2, error: 'No tab with id: 9.' },
+      { type: 'reply', id: 1, error: 'The chunks pushed for upload u1 do not add up to 10 bytes' },
+      { type: 'reply', id: 2, error: 'Slack refused the file (HTTP 403)' },
       { type: 'reply', id: 3, result: { ok: true } },
     ])
   })

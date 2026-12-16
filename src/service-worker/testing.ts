@@ -16,7 +16,7 @@ export interface IChromeEvent {
 
 // The host's end of its hello, and the hello itself.
 export const HOST_END = { role: 'host', protocolRevision: PROTOCOL_REVISION, componentVersion: '9.8.7' }
-export const HOST_HELLO = { type: 'hello', ...HOST_END, browserApp: null }
+export const HOST_HELLO = { type: 'hello', ...HOST_END }
 
 // A caller's deadline that has not passed (2100-01-01) and one that has (2000-01-01).
 export const LATER = 4_102_444_800_000
@@ -38,16 +38,6 @@ export const emit = (event: IChromeEvent, ...args: unknown[]): void => {
     listener(...args)
   }
 }
-
-// The chrome.webRequest events the service worker listens on.
-export const fakeWebRequest = (): object => ({
-  onBeforeRequest: chromeEvent(),
-  onBeforeSendHeaders: chromeEvent(),
-  onSendHeaders: chromeEvent(),
-  onBeforeRedirect: chromeEvent(),
-  onCompleted: chromeEvent(),
-  onErrorOccurred: chromeEvent(),
-})
 
 // The built extension's manifest, which the worker a spec loads was built with.
 export const BUILT_MANIFEST = readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8')

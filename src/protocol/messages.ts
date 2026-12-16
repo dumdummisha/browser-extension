@@ -22,8 +22,8 @@ export const NATIVE_HOST_NAME = 'misha.browser_bridge'
 // versions say; there is no negotiation and no adapter between revisions. Raise it with every change to a message
 // that the other end must understand. 1 is the first versioned contract: an end that sends no revision is not taken
 // for revision 1. Revision 3 streams a download's reply in acknowledged parts (reply-part, part-ack) and removes
-// slackDownloadChunk.
-export const PROTOCOL_REVISION = 3
+// slackDownloadChunk. Revision 4 removes the tab methods, the status's parity and the host hello's browserApp.
+export const PROTOCOL_REVISION = 4
 
 // Who says hello: the extension and the host on the native leg; the host and a client, or a host that takes the socket
 // over (takeover), on the socket leg.
@@ -47,13 +47,8 @@ const helloFields = {
   componentVersion: z.string().min(1),
 }
 
-// The host's hello, to the extension and to each client. browserApp: the browser's .app bundle, which the native host
-// reads from its parent process, or null when it could not tell.
-export const HostHelloSchema = z.strictObject({
-  ...helloFields,
-  role: z.literal('host'),
-  browserApp: z.string().nullable(),
-})
+// The host's hello, to the extension and to each client.
+export const HostHelloSchema = z.strictObject({ ...helloFields, role: z.literal('host') })
 
 export const ExtensionHelloSchema = z.strictObject({ ...helloFields, role: z.literal('extension') })
 export const ClientHelloSchema = z.strictObject({ ...helloFields, role: z.enum(['client', 'takeover']) })

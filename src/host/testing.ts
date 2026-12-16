@@ -1,5 +1,8 @@
 import { once } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type Server, type ServerOpts, type Socket } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { TestContext } from 'node:test'
 import { createFrameReader } from '../protocol/framing.js'
@@ -7,7 +10,7 @@ import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import { startNativeHostRelay } from './relay.js'
 
 // Spec helpers: a native host relay whose browser pipe the test holds, the queue what it sends arrives in, a server
-// of the test's own on a socket path, and the extension's hello.
+// of the test's own on a socket path, the extension's hello, and a folder of the test's own.
 
 // The host's package version in these tests, unlike the clients' and the extension's: equal revisions talk whatever
 // versions say.
@@ -62,11 +65,12 @@ export const createQueue = <TItem>(): IQueue<TItem> => {
 }
 
 // A relay listening on socketPath whose extension has not said hello yet; the host's hello to the extension is the
-// first of its frames. A relay still listening when the test ends sees its browser's pipe end, and closes.
+// first of its frames, naming componentVersion. A relay still listening when the test ends sees its browser's pipe
+// end, and closes.
 export const startTestRelay = async (
   context: TestContext,
   socketPath: string,
-  browserApp: string | null
+  componentVersion = HOST_VERSION
 ): Promise<ITestRelay> => {
   const input = new PassThrough()
   const output = new PassThrough()
@@ -77,8 +81,7 @@ export const startTestRelay = async (
     input,
     output,
     socketPath,
-    browserApp,
-    componentVersion: HOST_VERSION,
+    componentVersion,
     takeoverDeadlineMs: TAKEOVER_DEADLINE_MS,
   })
 
@@ -126,3 +129,11 @@ export const listenOn = async (
 
 // Lets what one end already wrote reach the other, so a queue that stays empty means nothing more went out.
 export const drained = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
+// A folder of the test's own in the system's temporary folder, removed with what it holds once the test ends.
+export const temporaryDirectory = async (context: TestContext, prefix: string): Promise<string> => {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  context.after(() => rm(dir, { recursive: true, force: true }))
+
+  return dir
+}

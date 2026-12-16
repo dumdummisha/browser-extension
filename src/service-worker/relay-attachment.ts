@@ -7,8 +7,8 @@ import { z } from 'zod'
 // The tab is probed first, in the extension's isolated world, where its content scripts run: the probe answers the top
 // document's origin, and whether a relay of this load of the extension runs there, from the mark a relay leaves in that
 // world (relay.ts). chrome.scripting names the document it ran in, and the relay goes into that document only, never
-// into whatever the tab shows by the time it is injected: the extension may script every site, so an injection by tab
-// alone would put a relay into the page a Slack tab navigated to meanwhile.
+// into whatever the tab shows by the time it is injected: a Slack tab can navigate to another Slack page meanwhile, which
+// the extension may also script, so an injection by tab alone could put a relay into a page nobody probed.
 
 // What the probe answers from a tab's top document.
 export const RelayProbeSchema = z.strictObject({ origin: z.string(), hasRelay: z.boolean() })

@@ -7,7 +7,6 @@ import {
   chromeEvent,
   emit,
   fakeFolder,
-  fakeWebRequest,
   HOST_HELLO,
   type IChromeEvent,
   settled,
@@ -291,7 +290,6 @@ const fakeChrome = (): object => {
       onUpdated: chromeEvent(),
     },
     scripting: { executeScript },
-    webRequest: fakeWebRequest(),
     alarms: { create: () => Promise.resolve(), onAlarm: alarm },
   }
 }

@@ -67,9 +67,9 @@ describe('[protocol] Wire messages', () => {
     assert.deepEqual(parsed, [false, true, true])
   })
 
-  it('should name protocol revision 3, which streams downloads in acknowledged parts', () => {
+  it('should name protocol revision 4, which has no tab methods and no parity in the status', () => {
     // Act + Assert
-    assert.equal(PROTOCOL_REVISION, 3)
+    assert.equal(PROTOCOL_REVISION, 4)
   })
 })
 

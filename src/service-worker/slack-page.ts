@@ -1,6 +1,12 @@
 import { z } from 'zod'
 import { type SlackAccount, SlackAnswerSchema } from '../protocol/slack.js'
 
+// A Slack page's top document, where a page command runs.
+export interface ISlackPage {
+  readonly tabId: number
+  readonly documentId: string
+}
+
 // What the service worker asks of a Slack tab. Each command runs in the page's own world (MAIN), where Slack's client
 // keeps its state, through chrome.scripting. Every command but identity names the account it acts as, and acts only
 // when the tab is signed in as that account at that moment. eligibility only checks that the account's saved API
@@ -86,11 +92,7 @@ export const SlackPageResultSchema = z.discriminatedUnion('kind', [
 
 export type SlackPageResult = z.infer<typeof SlackPageResultSchema>
 
-const isSlackAnswer = ({ kind }: SlackPageResult): boolean =>
-  kind === 'answer' || kind === 'uploaded' || kind === 'upload-refused'
-
-// The failures that come before the command's fetch call, so nothing went out to Slack, and those that come after
-// Slack answered it, with a status or a body that did not read.
+// The failures that come before the command's fetch call, so nothing went out to Slack.
 const UNSENT_FAILURES: ReadonlySet<SlackPageFailure> = new Set([
   'client-state-unreadable',
   'no-api-session',
@@ -100,18 +102,11 @@ const UNSENT_FAILURES: ReadonlySet<SlackPageFailure> = new Set([
   'deadline-passed',
 ])
 
-const ANSWERED_FAILURES: ReadonlySet<SlackPageFailure> = new Set(['api-refused', 'api-no-answer'])
-
 // Whether a command's result shows that nothing went out to Slack: the page was signed in as another account, or the
 // command failed before its fetch call. Any other result, a failure the page could not name (uncaught) included, may
 // follow a request that reached Slack.
 export const isNothingSent = (result: SlackPageResult): boolean =>
   result.kind === 'other-account' || (result.kind === 'failed' && UNSENT_FAILURES.has(result.failure))
-
-// Whether a command's result proves Slack answered its request: with its answer, the upload URL's status, or a status
-// or body that did not read.
-export const isAnsweredBySlack = (result: SlackPageResult): boolean =>
-  result.kind === 'failed' ? ANSWERED_FAILURES.has(result.failure) : isSlackAnswer(result)
 
 // chrome.scripting serializes this function into the page, so it uses nothing from the module's scope. The signed-in
 // account is the workspace the tab shows (/client/<team>) and that workspace's user in the client's saved state. The

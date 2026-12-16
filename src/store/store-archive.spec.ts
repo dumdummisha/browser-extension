@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +11,12 @@ import { builtManifest, MANIFEST_DESCRIPTION_MAX_LENGTH, packStoreArchive } from
 
 const REPOSITORY_ROOT = new URL('../../', import.meta.url)
 const EXTENSION_DIR = fileURLToPath(new URL('dist/extension', REPOSITORY_ROOT))
+const DIST_DIR = fileURLToPath(new URL('dist', REPOSITORY_ROOT))
+const SOURCE_DIR = fileURLToPath(new URL('src', REPOSITORY_ROOT))
+// The folders of dist/ the build writes from its own steps rather than tsc: the bundled extension and the store archive.
+const BUNDLED_DIRS = ['extension', 'store-archive']
+// What tsc writes for a source module: its JavaScript and, with declaration on, its types.
+const COMPILED_SUFFIX = /\.(?:d\.ts|js)$/u
 const JsonObjectSchema = z.record(z.string(), z.unknown())
 const BuiltVersionSchema = z.object({ version: z.string(), background: z.object({ service_worker: z.string() }) })
 
@@ -148,5 +154,18 @@ describe('[store] Store archive - manifest', () => {
     assert.throws(() => builtManifest({ ...SOURCE_MANIFEST, version: '1.2.3' }, { version: '1.2.3' }), {
       name: 'ZodError',
     })
+  })
+})
+
+describe('[store] Build output', () => {
+  it('should hold no compiled module whose source is gone, so a deleted module neither ships nor runs as a spec', () => {
+    // Act - pnpm test builds first, as every build does
+    const orphans = readdirSync(DIST_DIR, { recursive: true, encoding: 'utf8' })
+      .filter((path) => !BUNDLED_DIRS.some((dir) => path === dir || path.startsWith(`${dir}/`)))
+      .filter((path) => COMPILED_SUFFIX.test(path))
+      .filter((path) => !existsSync(join(SOURCE_DIR, path.replace(COMPILED_SUFFIX, '.ts'))))
+
+    // Assert
+    assert.deepEqual(orphans, [])
   })
 })

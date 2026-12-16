@@ -27,7 +27,7 @@ Misha app            Slack messages in, replies out
 
 ## Security at a glance
 
-- The extension has access to two hosts only, `app.slack.com` and `files.slack.com`. It reads no other tab and observes no network requests.
+- The extension has access to two hosts only, `app.slack.com` and `files.slack.com`, and reads no other tab. It monitors no requests across the browser: in Slack's own pages it watches Slack's socket for new messages and reads the addresses of Slack's own Web API calls, keeping only listed session fields.
 - In your signed-in Slack tab it makes the Slack Web API calls the Misha app asks for, from a fixed list, with your session, as you.
 - Any program running as you on the Mac can connect to the native host's socket and make those Slack calls through it.
 

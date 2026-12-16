@@ -7,13 +7,12 @@ Submit only once the Misha app the reviewer downloads ships the extension build 
 The owner fills these in at submission:
 
 - The link to the reviewer's build of the Misha app (part B, step 1).
-- The reviewer's invite (part B, step 2).
 - The Slack test workspace and the account to sign in with (parts A and B).
 - How the reviewer signs in to Claude Code or OpenCode on the test Mac (part B, step 3): an account provided for the review, since a reviewer cannot be assumed to have a paid model account.
 
 ---
 
-Misha Browser is the browser end of the Misha app, which runs on the user's own Mac and answers the user's Slack. It has access to `app.slack.com` and `files.slack.com` only, and talks to the app only through a native messaging host the user installs on that Mac (`misha.browser_bridge`). It has no popup, no options page and no server of its own.
+Misha Browser is the browser end of the Misha app, which runs on the user's own Mac and answers the user's Slack. It has access to `app.slack.com` and `files.slack.com` only, and talks to the app only through a native messaging host the app installs on that Mac (`misha.browser_bridge`). It has no popup, no options page and no server of its own.
 
 **A. With Chrome alone**
 
@@ -26,11 +25,11 @@ The rest needs the Misha app.
 **B. With the Misha app on a Mac**
 
 1. On a Mac running a recent macOS, with Chrome and Misha Browser from part A, download the signed Misha app from [link to the reviewer's build] and open it.
-2. Activate it with the invite [reviewer invite], following the app's first screens. The app then shows **Get started**.
-3. **Give me consciousness**: the app needs Claude Code or OpenCode on the Mac, signed in ([how the reviewer signs in]). It also needs git, which **Extensions** lists under "What I can't run without" with the rest.
-4. **Let me hear Slack**: while the app finds the helper missing, this step (and the Browser extension card on **Extensions**) offers **Install the helper**; click it. The app runs the installer, which writes the native host's launcher and registers it with Chrome for this extension's id only. Its answer offers **Show the extension** to load the extension unpacked from the app's folder; skip that, since Misha Browser is already installed from this listing.
-5. Wait for the extension to connect. It retries on a 30-second alarm schedule, which Chrome may delay, so allow longer than that. Once it is connected, the **Browser extension** card on **Extensions** shows **Running**: "Running in your browser. It reads Slack for me and posts what I write."
-6. With the Slack tab from part A still signed in, **Let me hear Slack** offers the test workspace; click it. The app creates its settings for that account, which finishes the required steps. **Show me your code** is optional; skip it.
+2. At every start the app installs the native host itself: it writes the host's launcher and registers it with Chrome and Brave for this extension's id only. There is nothing to click for it.
+3. **Which AI should answer in Slack?**: pick Claude Code or OpenCode, signed in on the Mac ([how the reviewer signs in]), then click **Continue**.
+4. **Add my extension to your browser.**: Misha Browser is already installed from this listing, so skip the steps shown. The app moves on by itself once the extension connects. The extension retries on a 30-second alarm schedule, which Chrome may delay, so allow longer than that.
+5. **Open Slack in the browser with my extension.**: with the Slack tab from part A still signed in, the app moves on by itself, or asks **Which Slack account should I answer as?** when it sees several; pick the test account.
+6. **Want a project for one team or area?**: click **Skip and start**.
 7. Slack use: say hi in your own DM in Slack. The app answers there as the test account, with Misha's emoji in front. While "Require my approval" is on, the answer first waits on the app's **Home** under "Waiting for your OK"; approve it there and it arrives in Slack.
 
 The extension loads no remote code. The native host passes messages that name a method and carry data, never code. The listing's privacy fields describe every permission and what data each use handles.

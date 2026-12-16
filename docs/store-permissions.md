@@ -4,7 +4,7 @@
 
 The Misha Browser extension (`src/extension/manifest.json`) asks for the permissions below. The extension has no backend of its own and loads no remote code. Everything it returns goes to the native messaging host on the user's own Mac. The Slack Web API calls it makes run inside the user's signed-in Slack page and go to the workspace's address on Slack's domain. File downloads run in the extension's service worker, only while a Slack tab is signed in as the account with the session its Web API calls need, and go to `files.slack.com`, whose redirects the download follows. A file upload goes to the upload URL that Slack's Web API answered for it, whose host the extension does not check.
 
-The extension does one job: its Slack transport reads new messages in the user's signed-in Slack tab and makes allowlisted Slack Web API calls there for the Misha app. It has access to no site but `app.slack.com` and `files.slack.com`, reads no other tab, and observes no network requests.
+The extension does one job: its Slack transport reads new messages in the user's signed-in Slack tab and makes allowlisted Slack Web API calls there for the Misha app. It has access to no site but `app.slack.com` and `files.slack.com`, and reads no other tab. It monitors no requests across the browser: only in Slack's own pages does its observer watch Slack's real-time socket for new messages and read the addresses of Slack's own XHR requests from the page's resource timing, keeping only the listed session fields of its Web API calls (see the content scripts).
 
 The docs site explains the same permissions at https://docs.dumdummisha.ai/reference/permissions.
 
@@ -87,7 +87,7 @@ Each section is written to be pasted into the store's justification field for th
 
 **Limits:**
 
-- It covers only pages on `https://app.slack.com`: the extension can script, read or find the address of no other site's tabs.
+- The extension's host access covers `https://app.slack.com` and `https://files.slack.com` and no other site. It finds, probes and scripts only tabs on `https://app.slack.com`, never a page on `files.slack.com`.
 - The extension reads the localStorage of no page but Slack's, where its own code reads the saved client state and Slack's activity-session entry for the workspace (see `scripting`), and it never reads the cookie store.
 
 ### Host permission `https://files.slack.com/*`
@@ -100,7 +100,7 @@ Each section is written to be pasted into the store's justification field for th
 
 **Limits:**
 
-- A download calls fetch only for an address on `files.slack.com`, and consumes only a final response from `https://files.slack.com`. A redirect to another host is followed, but the extension has no access there, so the browser lets it read that host's response only when the response allows the extension's origin; otherwise the download fails as unreachable. A response from another host that it can read is refused unread, and only its scheme and host are reported.
+- A download calls fetch only for an address on `files.slack.com`, and consumes only a final response from `https://files.slack.com`. A redirect is followed. When it leads outside the two hosts the extension has access to, the browser lets the extension read the response only when the response allows the extension's origin, and otherwise the download fails as unreachable. A final response from any other host the extension can read, `app.slack.com` included, is refused unread, and only its scheme and host are reported.
 - The saved Slack token is never attached to a download.
 
 ### Content script `observer.js`
@@ -165,7 +165,7 @@ Every script the extension runs is in its package: the service worker, the two c
 - **Personal communications:** Handled. New messages in the user's signed-in Slack tab, and the Slack messages and files the Misha app reads or sends through Slack's Web API.
 - **Location:** Handled. The extension asks for no geolocation permission and reads no device location. It handles location only where it appears in Slack content, such as a place someone names in a message.
 - **Web history:** Handled. The extension reads no browsing history and the address of no tab but Slack's. In Slack pages the observer receives the page's resource timing entries, which hold the address of each resource the page loaded: it reads an address only for the XHR requests of Slack's web client, and keeps only the listed session fields of their Web API calls (see the content scripts).
-- **User activity:** Handled. Slack activity sessions: right before each Slack Web API call the Misha app asks for, the extension reads Slack's own activity-session entry in the Slack page's localStorage and sends that call with the id of the session Slack's web client has active, if any. It writes nothing there (see `scripting`). The extension installs no click, keyboard or mouse listeners and observes no network requests.
+- **User activity:** Handled. Slack activity sessions: right before each Slack Web API call the Misha app asks for, the extension reads Slack's own activity-session entry in the Slack page's localStorage and sends that call with the id of the session Slack's web client has active, if any. It writes nothing there (see `scripting`). The extension installs no click, keyboard or mouse listeners. It monitors no requests across the browser: only in Slack's own pages does its observer watch Slack's real-time socket for new messages and read the addresses of Slack's own XHR requests from the page's resource timing, keeping only the listed session fields of its Web API calls (see the content scripts).
 - **Website content:** Handled. The parts of a Slack file the Misha app is downloading, until the download ends, and an upload's bytes, until the upload is prepared or the service worker stops.
 
 The extension sends data only to the native messaging host on the user's own Mac, which passes it to the Misha app there. Its Slack Web API calls go only to the workspace's https address on Slack's domain, with redirects refused, and its file downloads, which the service worker fetches, call fetch only for an address on `files.slack.com`. The fetch follows redirects, and each destination receives only the cookies eligible for it, which can include non-Slack cookies of its own; only a final response from `https://files.slack.com` is consumed. A file upload's bytes go to the upload URL Slack's `files.getUploadURLExternal` answer names: the extension does not check that URL's host, and refuses its redirects. The Misha app gives the data to the AI agent working on the user's request; the privacy policy describes where the agent's data goes from there.

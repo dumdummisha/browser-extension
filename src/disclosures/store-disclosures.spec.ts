@@ -6,6 +6,7 @@ import {
   ExtensionManifestSchema,
   type IDisclosureInputs,
   MANIFEST_PATH,
+  overlongStoreFields,
   readDisclosureInputs,
   renderStorePermissions,
   STORE_PERMISSIONS_PATH,
@@ -200,5 +201,35 @@ describe('[disclosures] Store disclosures', () => {
 
     // Act + Assert
     assert.throws(() => renderStorePermissions(changed), /The manifest's permission storage has no disclosure/u)
+  })
+
+  it('should keep every dashboard field within the characters the dashboard holds', () => {
+    // Act
+    const overlong = overlongStoreFields(readDisclosureInputs())
+
+    // Assert
+    assert.deepEqual(overlong, [])
+  })
+
+  it('should refuse to render a permission justification longer than its dashboard field', () => {
+    // Arrange
+    const { disclosures, manifest } = readDisclosureInputs()
+    const { alarms } = disclosures.permissions
+
+    assert.ok(alarms !== undefined)
+
+    const changed: IDisclosureInputs = {
+      manifest,
+      disclosures: {
+        ...disclosures,
+        permissions: { ...disclosures.permissions, alarms: { ...alarms, justification: 'x'.repeat(1000) } },
+      },
+    }
+
+    // Act + Assert
+    assert.throws(
+      () => renderStorePermissions(changed),
+      /The store field `alarms` has 1043 characters; the dashboard holds 1000/u
+    )
   })
 })

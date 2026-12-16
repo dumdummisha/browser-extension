@@ -1,6 +1,6 @@
 # Store description
 
-The text for the listing's description field, from the line below the rule.
+The text for the listing's description field, from the line below the rule. The listing's screenshot is [`screenshot-1-home.png`](screenshot-1-home.png).
 
 ---
 

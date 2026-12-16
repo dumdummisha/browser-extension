@@ -78,8 +78,7 @@ const unsendable = (
 }
 
 // Tries the call's cancel once. The call's own outcome stands whether or not the cancel is delivered. Only a download
-// also stops on its own at its deadline in the extension; a page call already handed over has no such stop, and a tab
-// command does not look at its caller giving up.
+// also stops on its own at its deadline in the extension; a page call already handed over has no such stop.
 const cancelOnce = (connection: RelayConnection, id: number): void => {
   try {
     connection.send({ type: 'cancel', id })

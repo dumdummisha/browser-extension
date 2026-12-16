@@ -146,6 +146,10 @@ describe('[service-worker] Borrowed query - from a client call', () => {
       'http://example.slack.com/api/client.counts?_x_id=0f1e2d3c-1794900000.100&slack_route=T0EXAMPLE1',
       'https://example.slack.com.attacker.example/api/client.counts?_x_id=0&slack_route=T0EXAMPLE1',
       'https://files.slack.com/files-pri/T0EXAMPLE1-F0EXAMPLE1/notes.txt?_x_id=0&slack_route=T0EXAMPLE1',
+      'https://example.slack.com/api/?_x_id=0f1e2d3c-1794900000.100&slack_route=T0EXAMPLE1',
+      'https://example.slack.com/api/client?_x_id=0f1e2d3c-1794900000.100&slack_route=T0EXAMPLE1',
+      'https://example.slack.com/api/client.counts/more?_x_id=0f1e2d3c-1794900000.100&slack_route=T0EXAMPLE1',
+      'https://example.slack.com:8443/api/client.counts?_x_id=0f1e2d3c-1794900000.100&slack_route=T0EXAMPLE1',
     ]
 
     // Act

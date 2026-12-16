@@ -6,12 +6,12 @@
 
 // A workspace's Web API: https://<workspace>.slack.com/api/<method>, or <workspace>.enterprise.slack.com in an
 // Enterprise Grid, the address the page command posts to (slack-page.ts).
-export const SLACK_API_HOSTNAME = /^[a-z0-9][a-z0-9-]*(?:\.enterprise)?\.slack\.com$/u
-const SLACK_API_PATH = /^\/api\/(?<method>[a-z][A-Za-z]*(?:\.[A-Za-z]+)+)$/u
+const SLACK_API_HOSTNAME = /^[a-z0-9][a-z0-9-]*(?:\.enterprise)?\.slack\.com$/u
+const SLACK_API_PATH = /^\/api\/[a-z][A-Za-z]*(?:\.[A-Za-z]+)+$/u
 
 // The query fields of a Slack client's Web API call that belong to the request itself: a request id, and the attempt.
 // Misha's request fills them with a fresh id in the client's form and 0, since the extension never retries.
-export const REQUEST_ID_FIELD = '_x_id'
+const REQUEST_ID_FIELD = '_x_id'
 const RETRIES_FIELD = '_x_num_retries'
 const FIRST_ATTEMPT = '0'
 const ROUTE_FIELD = 'slack_route'
@@ -49,51 +49,39 @@ const BORROWED_QUERY_FORMS: Readonly<Record<string, RegExp>> = {
 // request's own fields by name only (a null value), filled for each request.
 export type BorrowedQuery = readonly (readonly [name: string, value: string | null])[]
 
-// The Web API method a request calls on a workspace's API; null for any other request.
-export const apiMethodOf = (url: URL): string | null =>
-  url.protocol === 'https:' && url.port === '' && SLACK_API_HOSTNAME.test(url.hostname)
-    ? (SLACK_API_PATH.exec(url.pathname)?.groups?.method ?? null)
-    : null
+// Whether a request calls a Web API method on a workspace's API.
+const isApiCall = (url: URL): boolean =>
+  url.protocol === 'https:' &&
+  url.port === '' &&
+  SLACK_API_HOSTNAME.test(url.hostname) &&
+  SLACK_API_PATH.test(url.pathname)
 
-// Values shaped like a known secret, wherever they appear.
-const VALUE_SHAPES: readonly RegExp[] = [
+// Values shaped like a known secret, found anywhere in a borrowed field's value and in any letter case: a value may glue
+// a secret to what comes before or after it (_x_<token>_suffix). Only shapes a borrowed field's form can hold are here:
+// none of the forms takes whitespace, so a PEM block or a Bearer value never gets this far.
+const SECRET_SHAPES: readonly RegExp[] = [
   // Every Slack xox token type: bot (xoxb), user (xoxp), app configuration (xoxa), refresh (xoxe), and the web
   // client's session token (xoxc) and cookie (xoxd).
-  /\bxox[a-z]-[\w-]{10,}/u,
+  /xox[a-z]-[\w-]{10,}/iu,
   // Slack app-level token.
-  /\bxapp-[\w-]{10,}/u,
+  /xapp-[\w-]{10,}/iu,
   // GitHub classic personal (ghp), OAuth (gho), user-to-server (ghu), server-to-server (ghs) and refresh (ghr) tokens.
-  /\bgh[opsur]_[A-Za-z0-9]{36,}/u,
+  /gh[opsur]_[A-Za-z0-9]{36,}/iu,
   // GitHub fine-grained personal access token.
-  /\bgithub_pat_\w{22,}/u,
+  /github_pat_\w{22,}/iu,
   // AWS access key id, long-term (AKIA) or temporary (ASIA).
-  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/u,
-  // PEM private key block of any type: RSA, EC, OPENSSH, ENCRYPTED or a bare PKCS #8 key. The block runs from its BEGIN
-  // line through the RFC 1421 headers an encrypted key carries (Proc-Type, DEK-Info), the base64 body with the line
-  // breaks or spaces between its lines, and the END line of the same label. A block cut off before its END (a clipped
-  // field value, a read that stopped at its limit) runs through its headers and body as far as they go, which also
-  // takes any following words made only of base64 letters and digits: text alone cannot tell them from a body line.
-  // A header value never starts with a hyphen and the body holds none, so a block never runs into the next BEGIN line.
-  /-----BEGIN (?<label>(?:[A-Z0-9]+ )*)PRIVATE KEY-----(?:\s+[A-Za-z][\dA-Za-z-]*:[\t ]*[\w,][\w,-]*)*(?:\s+[\d+/=A-Za-z]+)*(?:\s*-----END \k<label>PRIVATE KEY-----)?/u,
+  /(?:AKIA|ASIA)[A-Z0-9]{16}/iu,
   // Anthropic, then OpenAI API keys (legacy sk-, project sk-proj- and service account sk-svcacct- keys).
-  /\bsk-ant-[\w-]{20,}/u,
-  /\bsk-[\w-]{20,}/u,
+  /sk-ant-[\w-]{20,}/iu,
+  /sk-[\w-]{20,}/iu,
   // Google API key and OAuth access token.
-  /\bAIza[\w-]{35}/u,
-  /\bya29\.[\w-]{20,}/u,
+  /AIza[\w-]{35}/iu,
+  /ya29\.[\w-]{20,}/iu,
   // JSON Web Token: three base64url segments, the header's {" encoded as eyJ.
-  /\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}/u,
-  // A Bearer value.
-  /\bBearer\s+[\w.~+/=-]{8,}/iu,
+  /eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}/iu,
 ]
 
-// The same shapes found anywhere in a text and in any letter case: without their word boundaries, since a value may
-// glue a secret to what comes before or after it (_x_<token>_suffix), and case-insensitive, which keeps a mixed-case
-// prefix (AIza, eyJ) found whatever case it arrives in. The catalog holds \b only as a word boundary.
-const WORD_BOUNDARY = String.raw`\b`
-const EMBEDDED_SECRET_SHAPES = VALUE_SHAPES.map((shape) => new RegExp(shape.source.replaceAll(WORD_BOUNDARY, ''), 'iu'))
-
-const holdsSecret = (text: string): boolean => EMBEDDED_SECRET_SHAPES.some((shape) => shape.test(text))
+const holdsSecret = (text: string): boolean => SECRET_SHAPES.some((shape) => shape.test(text))
 
 // Whether the field is a borrowed one, its value is of its form, and the value holds nothing shaped like a secret.
 const isBorrowable = (name: string, value: string): boolean => {
@@ -106,7 +94,7 @@ const isBorrowable = (name: string, value: string): boolean => {
 // API call, or one with no request id or no workspace route, so no call of the client's to borrow from.
 export const borrowedQueryOf = (url: URL): BorrowedQuery | null => {
   const route = url.searchParams.get(ROUTE_FIELD)
-  const isClientCall = apiMethodOf(url) !== null && url.searchParams.has(REQUEST_ID_FIELD)
+  const isClientCall = isApiCall(url) && url.searchParams.has(REQUEST_ID_FIELD)
   if (!isClientCall || route === null || !isBorrowable(ROUTE_FIELD, route)) {
     return null
   }

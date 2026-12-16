@@ -14,7 +14,7 @@ Misha Browser has one purpose: to connect the Misha app on the user's own Mac to
 
 ## Permission justifications
 
-Each section is written to be pasted into the store's justification field for that permission or declaration.
+What each permission and declaration lets the extension do, and why. The dashboard's fields take the shorter text under Dashboard fields.
 
 ### `nativeMessaging`
 
@@ -34,7 +34,7 @@ Each section is written to be pasted into the store's justification field for th
 
 **Capability:** Runs the extension's own bundled functions, and its bundled relay script, in a Slack tab: in the page's own world or in the extension's isolated world.
 
-**Justification:** In a signed-in Slack tab it reads which workspace and user the tab is signed in as, from Slack's saved client state, and makes the allowlisted Slack Web API calls and uploads the Misha app asks for; a file download for that account runs in the service worker, not the page. Right before each Web API call it reads Slack's own activity-session entry for the workspace from the page's localStorage, so the call carries the id of the session Slack's web client has active in that page, or none while none is active, as the client's own calls do. It writes nothing in the page. After the extension reloads or updates, it injects the extension's own relay script again into each open Slack tab whose relay the browser has cut off, so capture goes on without reloading the tab (see the content scripts below). It first checks, in the extension's isolated world, that the tab's top document is a page on `https://app.slack.com` with no relay of the running extension, and injects into that document only, never into a page the tab navigated to meanwhile.
+**Justification:** In a signed-in Slack tab it reads which workspace and user the tab is signed in as, from Slack's saved client state, and makes the allowlisted Slack Web API calls and uploads the Misha app asks for; a file download for that account runs in the service worker, not the page. Right before each Web API call it reads Slack's own activity-session entry for the workspace from the page's localStorage, so the call carries the id of the session Slack's web client has active in that page, or none while none is active, as the client's own calls do. It writes nothing in the page. After the extension reloads or updates, it injects the extension's own relay script again into each open Slack tab whose relay the browser has cut off, so capture goes on without reloading the tab.
 
 **When data flows:** On a Slack tab, on a Misha app request. On Slack tabs it runs without a request: the relay check when the service worker starts, and the account read for each new message and, while a process listens, whenever the extension reports its status (a listener attaching, a Slack tab loading or closing, a change in a tab's capture or in the queue). Slack calls, downloads and uploads run only when the Misha app asks for one.
 
@@ -46,6 +46,7 @@ Each section is written to be pasted into the store's justification field for th
 - Slack calls are limited to the Web API methods listed under Slack transport limits. A download calls fetch only for an address on `files.slack.com`, follows its redirects, and consumes only a final response from `https://files.slack.com`. An upload's bytes go to the upload URL Slack's answer names, whose host the extension does not check, with redirects refused (see Where Slack's credentials go).
 - A Slack file the Misha app downloads passes through the service worker part by part: while it runs, the worker holds the part it is filling, the unread rest of the last network read and the part it is sending, sends the next part only after the app's stream asks for more, and stops when the app cancels, disconnects or its deadline passes, or at the first read past the download limit. An upload's chunks stay in memory until the app asks to prepare the upload, with no timeout: an upload the app abandons stays until the service worker stops.
 - While the connection to the native host is open, Chrome keeps the service worker running, so what stays in its memory until the worker stops can stay for as long as the browser runs.
+- Before it injects the relay script again, it checks in the extension's isolated world that the tab's top document is a page on `https://app.slack.com` with no relay of the running extension, and injects into that document only, never into a page the tab navigated to meanwhile.
 
 ### `alarms`
 
@@ -81,7 +82,7 @@ Each section is written to be pasted into the store's justification field for th
 
 **Capability:** Gives the extension access to the pages of Slack's web app: to find the open Slack tabs and read their address, and to run its own functions and relay script in them with `scripting`.
 
-**Justification:** The Slack transport works in the user's signed-in Slack tab: it reads which account the tab is signed in as and makes the Misha app's Web API calls and uploads from that page, as described under `scripting`. Access to this one host also lets the extension find the Slack tabs by their address and read it, so it does not ask for the `tabs` permission.
+**Justification:** The Slack transport works in the user's signed-in Slack tab: it reads which account the tab is signed in as and makes the Misha app's Web API calls and uploads from that page, as described for the `scripting` permission. Access to this one host also lets the extension find the Slack tabs by their address and read it, so it does not ask for the `tabs` permission.
 
 **When data flows:** On a Slack tab, on a Misha app request. The extension finds the Slack tabs and reads their account without a request, to report its status and to key new messages; Slack calls and uploads run only when the Misha app asks for one. The capture in Slack tabs is described under the content scripts below.
 
@@ -159,12 +160,12 @@ Every script the extension runs is in its package: the service worker, the two c
 ## Data usage
 
 - **Personally identifiable information:** Handled. The Slack account's team and user ids and the workspace's name, and whatever Slack's answers and messages hold, such as names and email addresses in Slack profiles.
-- **Health information:** Handled. The extension does not look for health data, but it handles any that appears in the Slack messages and files the Misha app reads or sends.
-- **Financial and payment information:** Handled. The extension does not look for financial or payment data, but it handles any that appears in the Slack messages and files the Misha app reads or sends.
+- **Health information:** Not handled. The extension collects no health data. Such data reaches it only if someone writes it into a Slack message or file the Misha app reads or sends, as any text in a message does.
+- **Financial and payment information:** Not handled. The extension collects no financial or payment data. Such data reaches it only if someone writes it into a Slack message or file the Misha app reads or sends, as any text in a message does.
 - **Authentication information:** Handled. The Slack page command reads Slack's session token from Slack's saved client state inside the page, sends it with the requests the Misha app asks for, and does not return it. A file download goes with the browser's cookies for `files.slack.com` and without the token. A credential someone wrote into a Slack message or file comes back like any other content.
 - **Personal communications:** Handled. New messages in the user's signed-in Slack tab, and the Slack messages and files the Misha app reads or sends through Slack's Web API.
-- **Location:** Handled. The extension asks for no geolocation permission and reads no device location. It handles location only where it appears in Slack content, such as a place someone names in a message.
-- **Web history:** Handled. The extension reads no browsing history and the address of no tab but Slack's. In Slack pages the observer receives the page's resource timing entries, which hold the address of each resource the page loaded: it reads an address only for the XHR requests of Slack's web client, and keeps only the listed session fields of their Web API calls (see the content scripts).
+- **Location:** Not handled. The extension asks for no geolocation permission and reads no device location or IP address. A place reaches it only if someone names it in a Slack message.
+- **Web history:** Not handled. The extension reads no browsing history and the address of no tab but Slack's. In Slack pages the observer receives the page's resource timing entries, which hold the address of each resource the page loaded: it reads an address only for the XHR requests of Slack's web client, and keeps only the listed session fields of their Web API calls (see the content scripts).
 - **User activity:** Handled. Slack activity sessions: right before each Slack Web API call the Misha app asks for, the extension reads Slack's own activity-session entry in the Slack page's localStorage and sends that call with the id of the session Slack's web client has active, if any. It writes nothing there (see `scripting`). The extension installs no click, keyboard or mouse listeners. It monitors no requests across the browser: only in Slack's own pages does its observer watch Slack's real-time socket for new messages and read the addresses of Slack's own XHR requests from the page's resource timing, keeping only the listed session fields of its Web API calls (see the content scripts).
 - **Website content:** Handled. The parts of a Slack file the Misha app is downloading, until the download ends, and an upload's bytes, until the upload is prepared or the service worker stops.
 
@@ -193,3 +194,43 @@ The function the service worker injects into a Slack tab's own page (`src/servic
 The script that watches Slack's socket reads only the signed-in user's id from the saved state and never passes on the socket's address, which holds a token. It sends only whether the socket is open, new messages cut down to fixed fields, with the account the tab showed, and the listed session fields of the client's latest Web API call per workspace, never the call's token or arguments. Message text goes on as written. Its partner script and the service worker reject anything outside those shapes. The native host passes messages between the extension and processes on the same Mac and writes no messages to disk; messages waiting for a slow process stay in its memory until sent or that process disconnects.
 
 Scripts that already run in the Slack page (Slack's own code, or another extension's) are out of scope: they hold the session themselves. docs/security.md in the extension's repository states this threat model.
+
+## Dashboard fields
+
+The text for each field of the dashboard's Privacy tab, as plain text. Each holds at most 1000 characters, and the generator fails on a longer one.
+
+### Single purpose
+
+```text
+Misha Browser has one purpose: to connect the Misha app on the user's own Mac to the user's signed-in Slack, through one native messaging host on that Mac. The Misha app, which answers the user's Slack as an AI clone, uses it to read new messages in the user's signed-in Slack tab and to make allowlisted Slack calls there, on its own while the app is connected.
+```
+
+### `nativeMessaging`
+
+```text
+Exchanges messages with the native messaging host misha.browser_bridge, a program the user installs on their own Mac. Every request reaches the extension this way: the Misha app's Slack requests. Replies, new Slack messages and the extension's status go back the same way. The extension has no backend of its own, so nothing on the Mac could reach it otherwise.
+```
+
+### `scripting`
+
+```text
+Runs the extension's own bundled functions, and its bundled relay script, in a Slack tab: in the page's own world or in the extension's isolated world. In a signed-in Slack tab it reads which workspace and user the tab is signed in as, from Slack's saved client state, and makes the allowlisted Slack Web API calls and uploads the Misha app asks for; a file download for that account runs in the service worker, not the page. Right before each Web API call it reads Slack's own activity-session entry for the workspace from the page's localStorage, so the call carries the id of the session Slack's web client has active in that page, or none while none is active, as the client's own calls do. It writes nothing in the page. After the extension reloads or updates, it injects the extension's own relay script again into each open Slack tab whose relay the browser has cut off, so capture goes on without reloading the tab.
+```
+
+### `alarms`
+
+```text
+Wakes the service worker every 30 seconds. On each alarm the extension reconnects to the native messaging host when the connection is down, for example before the user has installed the host or after it stopped.
+```
+
+### `unlimitedStorage`
+
+```text
+Exempts the extension's own storage from Chrome's quota and from eviction under storage pressure. The Slack transport keeps its pending queue in IndexedDB, in the extension's own origin: each new Slack message waits there until the Misha app acknowledges it, so a message the database stored survives a service worker or browser restart. Without this permission Chrome may evict the extension's IndexedDB under storage pressure, taking the queued messages and the count of lost ones with it.
+```
+
+### Host permissions
+
+```text
+app.slack.com: The Slack transport works in the user's signed-in Slack tab: it reads which account the tab is signed in as and makes the Misha app's Web API calls and uploads from that page, as described for the scripting permission. Access to this one host also lets the extension find the Slack tabs by their address and read it, so it does not ask for the tabs permission. files.slack.com: Slack serves message files from files.slack.com (url_private, url_private_download). A Slack page's own fetch of a file is a cross-origin read that Slack's responses allow for some files and not for others, so the download runs in the service worker, whose access to this host lets it read the response whatever the file.
+```

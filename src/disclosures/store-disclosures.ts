@@ -14,6 +14,10 @@ const DISCLOSURES_PATH = fileURLToPath(new URL('docs/store-disclosures.json', RE
 export const MANIFEST_PATH = fileURLToPath(new URL('src/extension/manifest.json', REPOSITORY_ROOT))
 export const STORE_PERMISSIONS_PATH = fileURLToPath(new URL('docs/store-permissions.md', REPOSITORY_ROOT))
 
+// The most characters the dashboard's single purpose and permission justification fields hold: their counters read
+// "/1 000" (observed in the Privacy tab on 2026-12-16).
+const STORE_FIELD_MAX_CHARACTERS = 1000
+
 // The data types the store's privacy practices form asks about, each declared once.
 const STORE_DATA_CATEGORIES = [
   'Personally identifiable information',
@@ -161,6 +165,43 @@ export const disclosureMismatches = ({ disclosures, manifest }: IDisclosureInput
 
 const code = (text: string): string => `\`${text}\``
 
+interface IStoreField {
+  readonly name: string
+  readonly text: string
+}
+
+// The dashboard's fields are plain text, so the code spans' backticks stay out.
+const plainText = (text: string): string => text.replaceAll('`', '')
+
+// What each field of the dashboard's Privacy tab takes: the single purpose, one justification per permission (what it
+// lets the extension do and why it is needed), and one for every host permission together, which the dashboard asks
+// for in a single field, each host's justification after its host name.
+const storeFields = ({ disclosures, manifest }: IDisclosureInputs): IStoreField[] => [
+  { name: 'Single purpose', text: disclosures.singlePurpose },
+  ...manifest.permissions.map((permission) => {
+    const { capability, justification } = disclosureOf(disclosures.permissions, permission)
+
+    return { name: code(permission), text: plainText(`${capability} ${justification}`) }
+  }),
+  {
+    name: 'Host permissions',
+    text: plainText(
+      manifest.host_permissions
+        .map((host) => `${new URL(host).hostname}: ${disclosureOf(disclosures.hostPermissions, host).justification}`)
+        .join(' ')
+    ),
+  },
+]
+
+// Every store field longer than the dashboard holds, by name and length.
+export const overlongStoreFields = (inputs: IDisclosureInputs): string[] =>
+  storeFields(inputs)
+    .filter(({ text }) => text.length > STORE_FIELD_MAX_CHARACTERS)
+    .map(
+      ({ name, text }) =>
+        `The store field ${name} has ${text.length} characters; the dashboard holds ${STORE_FIELD_MAX_CHARACTERS}`
+    )
+
 const codeList = (items: readonly string[]): string => items.map(code).join(', ')
 
 const disclosureOf = (disclosures: Readonly<Record<string, Disclosure>>, key: string): Disclosure => {
@@ -197,6 +238,11 @@ export const renderStorePermissions = (inputs: IDisclosureInputs): string => {
     throw new Error(`The disclosures do not match the manifest:\n${mismatches.join('\n')}`)
   }
 
+  const overlong = overlongStoreFields(inputs)
+  if (overlong.length > 0) {
+    throw new Error(`The disclosures do not fit the dashboard:\n${overlong.join('\n')}`)
+  }
+
   const { disclosures, manifest } = inputs
   const { dataUsage, credentialHandling } = disclosures
 
@@ -208,7 +254,7 @@ export const renderStorePermissions = (inputs: IDisclosureInputs): string => {
     '## Single purpose',
     disclosures.singlePurpose,
     '## Permission justifications',
-    "Each section is written to be pasted into the store's justification field for that permission or declaration.",
+    "What each permission and declaration lets the extension do, and why. The dashboard's fields take the shorter text under Dashboard fields.",
     ...manifest.permissions.flatMap((permission) =>
       disclosureSection(code(permission), disclosureOf(disclosures.permissions, permission), null)
     ),
@@ -248,6 +294,9 @@ export const renderStorePermissions = (inputs: IDisclosureInputs): string => {
     "## Where Slack's credentials go",
     ...credentialHandling.paragraphs,
     credentialHandling.outOfScope,
+    '## Dashboard fields',
+    `The text for each field of the dashboard's Privacy tab, as plain text. Each holds at most ${STORE_FIELD_MAX_CHARACTERS} characters, and the generator fails on a longer one.`,
+    ...storeFields(inputs).flatMap(({ name, text }) => [`### ${name}`, `\`\`\`text\n${text}\n\`\`\``]),
   ]
 
   return `${blocks.join('\n\n')}\n`

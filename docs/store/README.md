@@ -45,12 +45,14 @@ pnpm run render-icons
 
 The dashboard's privacy fields take the text of [`../store-permissions.md`](../store-permissions.md), which `pnpm run disclosures` generates from [`../store-disclosures.json`](../store-disclosures.json) and the manifest. Edit those sources, never the generated file; `pnpm test` fails while it is stale.
 
-| Field                     | Section of `store-permissions.md`                                                                                          |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Single purpose            | Single purpose, verbatim                                                                                                   |
-| Permission justifications | Permission justifications: one section per permission, host permission and content script                                  |
-| Remote code               | Remote code: No                                                                                                            |
-| Data usage                | Data usage: all nine categories handled, with what each covers, and the three certifications and the Limited Use statement |
+| Field                     | Section of `store-permissions.md`                                                                                |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Single purpose            | Dashboard fields: Single purpose                                                                                 |
+| Permission justifications | Dashboard fields: one block per permission, and Host permissions for the one field that covers every host        |
+| Remote code               | Remote code: No                                                                                                  |
+| Data usage                | Data usage: tick the five categories marked handled, then the three certifications and the Limited Use statement |
+
+The dashboard holds at most 1000 characters in each text field; `pnpm run disclosures` fails on a longer one.
 
 ## Review instructions
 

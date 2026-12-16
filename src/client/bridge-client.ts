@@ -244,14 +244,6 @@ export class BridgeClient {
     return slackUploadFinish.result.parse(await this.request('slackUploadFinish', params, signal))
   }
 
-  // The app a client brings to the front to raise the browser; null when the native host could not tell. It waits for
-  // the connection's handshake within the client's request timeout.
-  public async browserApp(): Promise<string | null> {
-    const connection = await this.ready(Date.now() + this.options.requestTimeoutMs, undefined, 'browserApp')
-
-    return connection.browserApp
-  }
-
   public close(): Promise<void> {
     this.isClosed = true
     this.handler = null

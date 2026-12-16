@@ -65,11 +65,12 @@ export const createQueue = <TItem>(): IQueue<TItem> => {
 }
 
 // A relay listening on socketPath whose extension has not said hello yet; the host's hello to the extension is the
-// first of its frames. A relay still listening when the test ends sees its browser's pipe end, and closes.
+// first of its frames, naming componentVersion. A relay still listening when the test ends sees its browser's pipe
+// end, and closes.
 export const startTestRelay = async (
   context: TestContext,
   socketPath: string,
-  browserApp: string | null
+  componentVersion = HOST_VERSION
 ): Promise<ITestRelay> => {
   const input = new PassThrough()
   const output = new PassThrough()
@@ -80,8 +81,7 @@ export const startTestRelay = async (
     input,
     output,
     socketPath,
-    browserApp,
-    componentVersion: HOST_VERSION,
+    componentVersion,
     takeoverDeadlineMs: TAKEOVER_DEADLINE_MS,
   })
 

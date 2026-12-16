@@ -75,8 +75,6 @@ interface IReadinessWaiter {
 // fails every caller and every call with the diagnostic, carries nothing more, and stays open until the relay ends it,
 // so a later caller gets the same diagnostic at once instead of a new connection.
 export class RelayConnection {
-  // The browser's .app bundle, which the native host reads from its parent process; set by the host's hello.
-  public browserApp: string | null = null
   public readonly calls = new Map<number, IPendingCall>()
   private status: ConnectionStatus = { state: 'awaiting-hello' }
   private readonly socket: Socket
@@ -258,7 +256,6 @@ export class RelayConnection {
     }
 
     this.isHostAgreed = true
-    this.browserApp = reading.hello.browserApp
   }
 
   private receiveControl(control: RelayControl): void {

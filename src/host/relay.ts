@@ -43,7 +43,6 @@ interface IRelayOptions {
   readonly input: Readable
   readonly output: Writable
   readonly socketPath: string
-  readonly browserApp: string | null
   // The package version the host names in its hello (component-version.ts).
   readonly componentVersion: string
   // How long a host taking the socket over waits for the holder's hello and for the holder to let go, in milliseconds;
@@ -387,12 +386,11 @@ export const startNativeHostRelay = async ({
   input,
   output,
   socketPath,
-  browserApp,
   componentVersion,
   takeoverDeadlineMs,
 }: IRelayOptions): Promise<Server> => {
   const local: IHandshakeEnd = { role: 'host', componentVersion }
-  const hello: HostHello = { type: 'hello', role: 'host', ...protocolOf(local), browserApp }
+  const hello: HostHello = { type: 'hello', role: 'host', ...protocolOf(local) }
   const pending = new Map<number, IPendingRequest>()
   const clients = new Set<IClientConnection>()
   // Held in an object, since the pipe's end handler changes it while the socket is being taken.

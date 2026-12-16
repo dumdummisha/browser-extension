@@ -61,12 +61,8 @@ const fromExtension = ({ input }: IExtensionEnd, frame: unknown): void => {
 }
 
 // A relay whose extension has not said hello yet, with the host's hello to the extension taken.
-const openRelay = async (
-  context: TestContext,
-  socketPath: string,
-  browserApp: string | null
-): Promise<IExtensionEnd> => {
-  const { input, frames } = await startTestRelay(context, socketPath, browserApp)
+const openRelay = async (context: TestContext, socketPath: string): Promise<IExtensionEnd> => {
+  const { input, frames } = await startTestRelay(context, socketPath)
   const hello = await frames.next()
   assert.ok(typeof hello === 'object' && hello !== null && 'type' in hello && hello.type === 'hello')
 
@@ -97,11 +93,10 @@ const createClient = (
 
 // A client of a relay whose extension said hello.
 const startClient = async (
-  context: TestContext,
-  browserApp: string | null = null
+  context: TestContext
 ): Promise<{ client: BridgeClient; extension: IExtensionEnd; rejected: IRejectedEvent[] }> => {
   const socketPath = await tempSocketPath(context)
-  const extension = await openRelay(context, socketPath, browserApp)
+  const extension = await openRelay(context, socketPath)
   fromExtension(extension, EXTENSION_HELLO)
 
   return { ...createClient(context, socketPath, REQUEST_TIMEOUT_MS), extension }
@@ -317,17 +312,6 @@ describe('[client] Bridge client - Slack calls', () => {
       message: 'The extension failed slackCall: Cannot access contents of the page',
     })
   })
-
-  it('should report the browser app the native host was started by', async (context) => {
-    // Arrange
-    const { client } = await startClient(context, '/Applications/Example Browser.app')
-
-    // Act
-    const browserApp = await client.browserApp()
-
-    // Assert
-    assert.equal(browserApp, '/Applications/Example Browser.app')
-  })
 })
 
 describe('[client] Bridge client - abandoned calls', () => {
@@ -356,7 +340,7 @@ describe('[client] Bridge client - abandoned calls', () => {
   it('should cancel a call at the extension when its timeout passes, naming the configured timeout', async (context) => {
     // Arrange - a relay whose extension said hello, and a client with a short timeout of its own
     const socketPath = await tempSocketPath(context)
-    const extension = await openRelay(context, socketPath, null)
+    const extension = await openRelay(context, socketPath)
     fromExtension(extension, EXTENSION_HELLO)
     const timeoutMs = 200
     const { client } = createClient(context, socketPath, timeoutMs)
@@ -379,7 +363,7 @@ describe('[client] Bridge client - abandoned calls', () => {
     // Arrange - every cancel the connection is asked to send throws, after one attempt; the clock is the test's from
     // before the client exists, so it stands still while both requests go out and the part comes
     const socketPath = await tempSocketPath(context)
-    const extension = await openRelay(context, socketPath, null)
+    const extension = await openRelay(context, socketPath)
     fromExtension(extension, EXTENSION_HELLO)
     context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
     const timeoutMs = 300
@@ -484,7 +468,6 @@ const hostHello = (protocolRevision: number): Readonly<Record<string, unknown>> 
   role: 'host',
   protocolRevision,
   componentVersion: HOST_VERSION,
-  browserApp: null,
 })
 
 const READY_LEG = { type: 'extension-leg', state: 'ready' }
@@ -611,7 +594,7 @@ describe('[client] Bridge client - downloads', () => {
   it('should send no ack for a full first part nobody reads, and cancel the download when its timeout passes', async (context) => {
     // Arrange
     const socketPath = await tempSocketPath(context)
-    const extension = await openRelay(context, socketPath, null)
+    const extension = await openRelay(context, socketPath)
     fromExtension(extension, EXTENSION_HELLO)
     const timeoutMs = 300
     const { client } = createClient(context, socketPath, timeoutMs)
@@ -833,7 +816,7 @@ describe('[client] Bridge client - handshake', () => {
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
 
     // Act
-    void client.browserApp().catch(() => undefined)
+    void client.call(ACCOUNT, 'auth.test', {}).catch(() => undefined)
     const hello = await relay.received.next()
 
     // Assert
@@ -889,7 +872,7 @@ describe('[client] Bridge client - handshake', () => {
     const socketPath = await tempSocketPath(context)
 
     await startFakeRelay(context, socketPath, (socket) => {
-      socket.write(encodeLine({ type: 'hello', browserApp: null }))
+      socket.write(encodeLine({ type: 'hello' }))
     })
 
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
@@ -907,7 +890,7 @@ describe('[client] Bridge client - handshake', () => {
     const silentPath = await tempSocketPath(context)
     await startFakeRelay(context, silentPath, () => undefined)
     const readyPath = await tempSocketPath(context)
-    const extension = await openRelay(context, readyPath, null)
+    const extension = await openRelay(context, readyPath)
     fromExtension(extension, EXTENSION_HELLO)
     context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
     const silent = createClient(context, silentPath, timeoutMs).client
@@ -965,7 +948,7 @@ describe('[client] Bridge client - handshake', () => {
   it("should fail with missing-hello on the extension leg once its deadline passes before the extension's hello", async (context) => {
     // Arrange
     const socketPath = await tempSocketPath(context)
-    await openRelay(context, socketPath, null)
+    await openRelay(context, socketPath)
     const { client } = createClient(context, socketPath, 200)
 
     // Act
@@ -1026,7 +1009,7 @@ describe('[client] Bridge client - handshake', () => {
   it("should get the host's diagnostic when it connects after the extension's mismatch, keep it through the disconnect, and clear it on a later complete handshake", async (context) => {
     // Arrange
     const socketPath = await tempSocketPath(context)
-    const mismatched = await openRelay(context, socketPath, null)
+    const mismatched = await openRelay(context, socketPath)
     fromExtension(mismatched, { ...EXTENSION_HELLO, protocolRevision: PROTOCOL_REVISION - 1 })
     await mismatched.next()
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
@@ -1039,7 +1022,7 @@ describe('[client] Bridge client - handshake', () => {
     await states.next()
     mismatched.input.end()
     const afterClose = await states.next()
-    const restarted = await openRelay(context, socketPath, null)
+    const restarted = await openRelay(context, socketPath)
     fromExtension(restarted, EXTENSION_HELLO)
     const answered = client.call(ACCOUNT, 'auth.test', {})
     await restarted.next()
@@ -1064,7 +1047,7 @@ describe('[client] Bridge client - handshake', () => {
   it('should set the deadline before the connection, so the handshake spends from it', async (context) => {
     // Arrange
     const socketPath = await tempSocketPath(context)
-    const extension = await openRelay(context, socketPath, null)
+    const extension = await openRelay(context, socketPath)
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
     const startedAt = Date.now()
     const answered = client.call(ACCOUNT, 'auth.test', {})
@@ -1092,7 +1075,7 @@ describe('[client] Bridge client - handshake', () => {
   it('should abandon a call whose signal aborts during the handshake, sending nothing of it', async (context) => {
     // Arrange
     const socketPath = await tempSocketPath(context)
-    const extension = await openRelay(context, socketPath, null)
+    const extension = await openRelay(context, socketPath)
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
     const controller = new AbortController()
     const abandoned = client.call(ACCOUNT, 'auth.test', {}, controller.signal)
@@ -1119,7 +1102,7 @@ describe('[client] Bridge client - handshake', () => {
   it('should send listen only once the handshake completed, so no event or ack flows before', async (context) => {
     // Arrange
     const socketPath = await tempSocketPath(context)
-    const extension = await openRelay(context, socketPath, null)
+    const extension = await openRelay(context, socketPath)
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
     client.listen(() => Promise.resolve())
     const states = createQueue<IBridgeState>()

@@ -26,14 +26,12 @@ import {
 } from './testing.js'
 
 const ACCOUNT = { teamId: 'T0EXAMPLE1', userId: 'U0EXAMPLE1' }
-const BROWSER_APP = 'Example Browser.app'
 
 const HOST_HELLO = {
   type: 'hello',
   role: 'host',
   protocolRevision: PROTOCOL_REVISION,
   componentVersion: HOST_VERSION,
-  browserApp: BROWSER_APP,
 }
 
 const CLIENT_HELLO = { type: 'hello', role: 'client', protocolRevision: PROTOCOL_REVISION, componentVersion: '1.2.4' }
@@ -90,7 +88,7 @@ const fromExtension = ({ input }: IRelay, frame: unknown): void => {
 
 // A relay whose extension has not said hello yet, with the host's hello it sent the extension taken.
 const openRelayAt = async (context: TestContext, socketPath: string): Promise<IRelay> => {
-  const { server, input, frames: extension } = await startTestRelay(context, socketPath, BROWSER_APP)
+  const { server, input, frames: extension } = await startTestRelay(context, socketPath)
   assert.deepEqual(await extension.next(), HOST_HELLO)
 
   return { server, socketPath, input, extension }
@@ -115,7 +113,6 @@ const takeOverWith = (socketPath: string, input: PassThrough, takeoverDeadlineMs
     input,
     output: new PassThrough(),
     socketPath,
-    browserApp: BROWSER_APP,
     componentVersion: HOST_VERSION,
     takeoverDeadlineMs,
   })
@@ -828,8 +825,8 @@ describe('[host] Relay - a refusal while the client reads slowly', () => {
   it('should send a refused client what its socket holds, then the diagnostic across two drains, then end', async (context) => {
     // Arrange - a host hello longer than a socket holds fills the socket; the extension leg's state waits behind it
     const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
-    const browserApp = `${'x'.repeat(FILE_CHUNK_BYTES)}.app`
-    const { server, input, frames } = await startTestRelay(context, socketPath, browserApp)
+    const hostVersion = 'h'.repeat(FILE_CHUNK_BYTES)
+    const { server, input, frames } = await startTestRelay(context, socketPath, hostVersion)
     const relay: IRelay = { server, socketPath, input, extension: frames }
     await relay.extension.next()
     fromExtension(relay, EXTENSION_HELLO)
@@ -846,8 +843,7 @@ describe('[host] Relay - a refusal while the client reads slowly', () => {
       type: 'hello',
       role: 'host',
       protocolRevision: PROTOCOL_REVISION,
-      componentVersion: HOST_VERSION,
-      browserApp,
+      componentVersion: hostVersion,
     }
 
     // Act - a hello of revision 2 whose diagnostic, naming its long version, fills the socket again
@@ -862,12 +858,15 @@ describe('[host] Relay - a refusal while the client reads slowly', () => {
       [await refused.inbox.next(), await refused.inbox.next()],
       [
         host,
-        hostDiagnostic(
-          'revision-mismatch',
-          'host-client',
-          { role: 'client', protocolRevision: 2, componentVersion },
-          'restart-browser-and-app'
-        ),
+        {
+          ...hostDiagnostic(
+            'revision-mismatch',
+            'host-client',
+            { role: 'client', protocolRevision: 2, componentVersion },
+            'restart-browser-and-app'
+          ),
+          local: { role: 'host', protocolRevision: PROTOCOL_REVISION, componentVersion: hostVersion },
+        },
       ]
     )
 
@@ -1244,7 +1243,7 @@ describe('[host] Relay - takeover handshake', () => {
 
   for (const [holderHello, reason] of [
     [{ ...HOST_HELLO, protocolRevision: PROTOCOL_REVISION + 1 }, 'revision-mismatch'],
-    [{ type: 'hello', browserApp: BROWSER_APP }, 'malformed-hello'],
+    [{ type: 'hello' }, 'malformed-hello'],
   ] as const) {
     it(`should not take the socket from a holder whose hello is a ${reason}, telling it why`, async (context) => {
       // Arrange - a holder that greets each connection and keeps what it is sent

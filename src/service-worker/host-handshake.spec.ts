@@ -97,7 +97,7 @@ describe('[service-worker] Host handshake', () => {
     const { handshake, sent } = recordedHandshake()
 
     // Act
-    handshake.receive({ type: 'hello', browserApp: null })
+    handshake.receive({ type: 'hello' })
 
     // Assert
     assert.deepEqual(sent, [ownDiagnostic('malformed-hello', {}, 'versions-unchecked')])

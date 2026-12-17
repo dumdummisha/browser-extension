@@ -14,8 +14,8 @@ import {
 // tab, waits for a message the reviewer sends to themselves and answers it in a thread. It waits for the extension and
 // for that message until the reviewer stops it with Ctrl+C, and each Slack call within the client's request timeout.
 //
-// It becomes the host's listener and acknowledges every event the extension forwards, so it is not run while the Misha
-// app is running: events it acknowledges never reach the app.
+// It becomes the host's listener, so it is not run while the Misha app is running. It acknowledges only the message it
+// waits for: the extension keeps every other event and forwards it again, so the app receives it once it listens again.
 
 const USAGE =
   'Usage: pnpm run review [slack:<team id>:<user id>], the account to use when several Slack tabs are signed in'
@@ -24,6 +24,9 @@ const AuthTestSchema = z.looseObject({ user: z.string(), team: z.string(), url: 
 const ConversationOpenSchema = z.looseObject({ channel: z.looseObject({ id: z.string() }) })
 const HistorySchema = z.looseObject({ messages: z.array(z.looseObject({})) })
 const PostedSchema = z.looseObject({ ts: z.string() })
+
+// Rejects an event the walk does not take, which leaves it unacknowledged in the extension's queue.
+class LeftForTheApp extends Error {}
 
 const say = (line: string): void => {
   process.stdout.write(`${line}\n`)
@@ -99,8 +102,8 @@ const run = async (client: BridgeClient, requested: SlackAccount | null): Promis
     onMessage = resolve
   })
 
-  // Every event is acknowledged; only a new message the account sent itself in its own DM after the walk started ends
-  // the wait, so messages the extension queued before it are let go.
+  // Only a new message the account sent itself in its own DM after the walk started is acknowledged and ends the wait;
+  // every other event stays queued for the app.
   client.listen((event) => {
     const isExpected =
       expected !== null &&
@@ -110,9 +113,11 @@ const run = async (client: BridgeClient, requested: SlackAccount | null): Promis
       event.frame.user === expected.account.userId &&
       event.frame.subtype === undefined &&
       Number(event.frame.ts) > startedAt
-    if (isExpected) {
-      onMessage(event)
+    if (!isExpected) {
+      return Promise.reject(new LeftForTheApp())
     }
+
+    onMessage(event)
 
     return Promise.resolve()
   })
@@ -122,10 +127,9 @@ const run = async (client: BridgeClient, requested: SlackAccount | null): Promis
   )
   say('Press Ctrl+C to stop.\n')
 
-  const account = accountOf(await signedInIdentities(client), requested)
-  say(
-    `1. The extension is connected, and a Slack tab is signed in as ${slackAccountId(account)} (${account.teamName}).`
-  )
+  const { teamId, userId, teamName } = accountOf(await signedInIdentities(client), requested)
+  const account: SlackAccount = { teamId, userId }
+  say(`1. The extension is connected, and a Slack tab is signed in as ${slackAccountId(account)} (${teamName}).`)
 
   const auth = await slackCall(client, account, 'auth.test', {}, AuthTestSchema)
   say(`2. auth.test through the Slack tab: ${auth.user} in ${auth.team}, ${auth.url}`)
@@ -166,6 +170,10 @@ const client = new BridgeClient({
   requestTimeoutMs: REQUEST_TIMEOUT_MS,
   reconnectDelayMs: RECONNECT_DELAY_MS,
   onHandlerError: (event, error) => {
+    if (error instanceof LeftForTheApp) {
+      return
+    }
+
     process.stderr.write(`The event ${event.id} was not handled: ${String(error)}\n`)
   },
 })

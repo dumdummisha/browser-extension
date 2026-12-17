@@ -9,7 +9,7 @@ import { extensionId, HOST_SCRIPT, launcherText, nativeHostManifest, runtimeOf }
 import { temporaryDirectory } from './testing.js'
 
 // The id Chrome derives from the public key in the extension's manifest, as the README states it.
-const CURRENT_EXTENSION_ID = 'lkibgdfhoikfdbkhdlnoiajfelcmohjj'
+const CURRENT_EXTENSION_ID = 'nhedacaoeaehebjdjbppfhfcofmmijbn'
 // This package's built extension, beside the compiled spec.
 const BUILT_EXTENSION_DIR = fileURLToPath(new URL('../extension', import.meta.url))
 

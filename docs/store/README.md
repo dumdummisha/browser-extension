@@ -1,8 +1,8 @@
 # Chrome Web Store packet
 
-What the Chrome Web Store listing of Misha Browser needs, prepared in this repository. Nothing here has been uploaded: no store item exists yet, and creating one, uploading the archive, submitting it for review and publishing it each wait for the owner's approval.
+What the Chrome Web Store listing of Misha Browser needs, prepared in this repository. The store item exists as a draft with the id `nhedacaoeaehebjdjbppfhfcofmmijbn`. Submitting it for review and publishing it each wait for the owner's approval.
 
-The extension keeps its current identity until then: the public key in `src/extension/manifest.json` and the id `lkibgdfhoikfdbkhdlnoiajfelcmohjj` derived from it. The native host installer reads the id from the key in the extension folder it is given and names only that id in the host's `allowed_origins`; the Misha app gives it the build it ships. The store assigns an item its own id. Adopting it (the item's public key in the manifest, and a Misha app that ships that build) is a separate change made once the item exists; [`owner-checklist.md`](owner-checklist.md) says how, under "The id".
+The manifest's `key` is the item's public key, so the unpacked build in `dist/extension` has the item's id too. The native host installer reads the id from the key in the extension folder it is given and names only that id in the host's `allowed_origins`; the Misha app gives it the build it ships, so a copy installed from the store and the unpacked build the app ships both connect. [`owner-checklist.md`](owner-checklist.md) describes the change under "The id".
 
 ## The archive
 

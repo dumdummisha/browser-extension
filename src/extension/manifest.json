@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Misha Browser",
   "description": "Connect the Misha app on your Mac to your signed-in Slack.",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0dSZGPmCueNqXNI+P2U4AHXqaPXzJX+/1NDz6w2l5C+ZaDrJ0kJ6b5aL7q6bnJrfasIk0b5jgxkeIPj7jmF8oMkF3z7akjoiWR7/c8hEt8z2YyM5isVw16ZReggmWulfgUIRqkFlD+FT5QE7B0FRZqVdrAEHHSaZ0GWgcbfPv8zjBiFw+cFhJQOG3B+SQw/qdpebVYATyArZM58KzVVT28uDdtr4yNLeKwsUpTjVKe7SmhG7a2oDvxwFVSlZPU3b3EYK6KcTClb3Y6rN22zt2YNNDG3CVBvQ0z228YgADmjix225b6KcDBYfOXeEH3uYovM7EEfirA2ABIF5Dh2rZQIDAQAB",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA33DYGfZuDIOv+Up6nxwR1bSXocaFd6L/QQm5vxZs3d2rzqaMds+GgukwuBxIHn5SwYefrshEI+8/9xdDUyRBZ5XRfWBivm0UsoyX6XdwqCBJF+y1Gjv/OxjWvBmWNFiU7GDGJ5DsLsCFZkKz1Y/Wt9SNfQt8kBTcGOrVuH3grArlbHVLLKuHnFz/2LpYgIw2lhFqNJ2xCFv+baxLVtOvfz4VLlsyzZ0D6xCCidlHv1bsvzhZiDG1Prf7AM7uyrPMrvyufHTC2R5vhTK/4OVxljpvD98rE3niGoooJFN6LqyYFkFBI/tkEhx30nD0e6YbgUT+vFLYqD/XhE9QgzkJnQIDAQAB",
   "minimum_chrome_version": "140",
   "icons": {
     "16": "icons/misha-16.png",

@@ -30,7 +30,7 @@ Google's [trader disclosure page](https://developer.chrome.com/docs/webstore/pro
 
 Chrome lets an extension start a native messaging host only when the host's registration names that extension's origin in `allowed_origins`. Misha's host installer names exactly one: it reads the `key` from the `manifest.json` of the extension folder it is given and derives the id from it as Chrome does (`src/host/install.ts`, `extensionId` and `nativeHostManifest` in `src/host/launcher.ts`, `src/host/extension-id.ts`). The Misha app runs the installer with the extension folder it ships, this package's `dist/extension`.
 
-A copy installed from the store has the store item's id. Today's manifest carries a development key whose id is `lkibgdfhoikfdbkhdlnoiajfelcmohjj`, so the helper the app registers would refuse the store copy. The shipped manifest must carry the store item's public key before submission, or the reviewer's app cannot connect.
+A copy installed from the store has the store item's id, `nhedacaoeaehebjdjbppfhfcofmmijbn`. The manifest carries the item's public key, so the unpacked build has that id too and the host the app registers accepts both. Before this change the manifest carried a development key whose id was `lkibgdfhoikfdbkhdlnoiajfelcmohjj`.
 
 The change, once step 7 has the key:
 

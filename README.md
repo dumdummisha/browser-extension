@@ -49,7 +49,7 @@ Both the extension and the native host run on macOS, in Chrome or Brave.
    pnpm run install-host
    ```
 
-3. Open `brave://extensions` or `chrome://extensions`, turn on Developer mode, click "Load unpacked" and pick `dist/extension`. Its id is `lkibgdfhoikfdbkhdlnoiajfelcmohjj`, fixed by the public key in the manifest. After a rebuild, reload it there.
+3. Open `brave://extensions` or `chrome://extensions`, turn on Developer mode, click "Load unpacked" and pick `dist/extension`. Its id is `nhedacaoeaehebjdjbppfhfcofmmijbn`, fixed by the public key in the manifest. After a rebuild, reload it there.
 4. Reload any Slack tab that was already open when you first loaded the extension. Such a tab shows as signed in but not capturing until it reloads.
 
 Once the browser has started the host, clients connect to `~/.misha/browser-bridge/bridge.sock`.

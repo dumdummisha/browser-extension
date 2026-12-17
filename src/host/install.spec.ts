@@ -12,7 +12,7 @@ import { temporaryDirectory } from './testing.js'
 
 const INSTALLER = fileURLToPath(new URL('install.js', import.meta.url))
 // The id of this package's own extension, as the README states it: the installer must not name it for another folder.
-const PACKAGE_EXTENSION_ID = 'lkibgdfhoikfdbkhdlnoiajfelcmohjj'
+const PACKAGE_EXTENSION_ID = 'nhedacaoeaehebjdjbppfhfcofmmijbn'
 // A public key of the spec's own, so the id the installer prints can only come from the folder it was given.
 const FIXTURE_KEY = Buffer.from('misha installer spec public key').toString('base64')
 const USAGE = "Usage: install.js <extension folder>, the unpacked extension's folder the user loads into the browser"

@@ -26,7 +26,7 @@ Misha Browser is the browser end of the Misha app, which runs on the user's own 
 
 **With the native host, in place of the Misha app**
 
-You need Node.js 24 or later with pnpm (`corepack enable` provides the pnpm version `package.json` names) and git. Do not run this on a Mac where the Misha app is running: the review script takes the app's place on the host and acknowledges the messages the extension forwards, so the app would not receive them.
+You need Node.js 24 or later with pnpm (`corepack enable` provides the pnpm version `package.json` names) and git. Quit the Misha app first if it runs on this Mac: the review script takes the app's place on the host while it runs. It acknowledges only the message you send yourself for the walk; the extension keeps every other message for the app.
 
 1. Clone and build this repository:
 

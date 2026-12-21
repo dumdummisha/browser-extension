@@ -6,7 +6,7 @@
 
 The Misha Browser extension and its native host, a small program on your Mac, carry Slack to the Misha app: new messages in your signed-in Slack tab go to the app, and the app's Slack calls run in that tab, as you. The package is named `misha-browser`.
 
-- **Setting up Misha 0.2?** [Add Misha Browser from the Chrome Web Store](https://chromewebstore.google.com/detail/misha-browser/nhedacaoeaehebjdjbppfhfcofmmijbn) in Chrome or Brave on your Mac, then reload any open Slack tabs. The extension is unlisted, so use this link instead of searching. [Get started](https://docs.dumdummisha.ai/start/get-started#browser) covers setup. Misha installs the native host for you.
+- **Setting up Misha 0.2 or later?** [Add Misha Browser from the Chrome Web Store](https://chromewebstore.google.com/detail/misha-browser/nhedacaoeaehebjdjbppfhfcofmmijbn) in Chrome or Brave on your Mac, then reload any open Slack tabs. The extension is unlisted, so use this link instead of searching. [Get started](https://docs.dumdummisha.ai/start/get-started#browser) covers setup. Misha installs the native host for you.
 - **Building on the client library?** See [Library API](#library-api).
 
 If you installed the extension manually for Misha 0.2, remove the unpacked copy before installing the store version.

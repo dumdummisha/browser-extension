@@ -25,7 +25,7 @@ The installer stops with an error when:
 
 ## Which extension folder to load
 
-For Misha 0.2, [install Misha Browser from the Chrome Web Store](https://chromewebstore.google.com/detail/misha-browser/nhedacaoeaehebjdjbppfhfcofmmijbn) in Chrome or Brave. You don't need to choose a folder. The app registers the native host using the key in its bundled manifest, which matches the store item's ID. The browser handles extension updates.
+For Misha 0.2 or later, [install Misha Browser from the Chrome Web Store](https://chromewebstore.google.com/detail/misha-browser/nhedacaoeaehebjdjbppfhfcofmmijbn) in Chrome or Brave. You don't need to choose a folder. The app registers the native host using the key in its bundled manifest, which matches the store item's ID. The browser handles extension updates.
 
 If you're developing the extension, load `dist/extension` from your build instead. It has the same ID as the store version, so check which copy your browser is running.
 

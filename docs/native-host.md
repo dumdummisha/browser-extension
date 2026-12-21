@@ -25,7 +25,9 @@ The installer stops with an error when:
 
 ## Which extension folder to load
 
-The Misha app's first run has the user download the extension and load the unzipped folder unpacked; that downloaded folder is the one the browser runs, and it changes only when the user downloads and loads a newer build. The app also carries this package inside its bundle, but uses that copy only to register the native host: the installer reads the extension's key from it. Any folder loads with the same id, because the id comes from the manifest's key, so a browser can run an older folder than the app's copy without either noticing.
+For Misha 0.2 or later, [install Misha Browser from the Chrome Web Store](https://chromewebstore.google.com/detail/misha-browser/nhedacaoeaehebjdjbppfhfcofmmijbn) in Chrome or Brave. You don't need to choose a folder. The app registers the native host using the key in its bundled manifest, which matches the store item's ID. The browser handles extension updates.
+
+If you're developing the extension, load `dist/extension` from your build instead. It has the same ID as the store version, so check which copy your browser is running.
 
 The "Load unpacked" picker shows an app as a single item it does not open. To load a folder inside an app, such as the package copy, press Cmd+Shift+G in the picker and paste its path, which is the route the installer's message gives.
 

@@ -6,10 +6,10 @@
 
 The Misha Browser extension and its native host, a small program on your Mac, carry Slack to the Misha app: new messages in your signed-in Slack tab go to the app, and the app's Slack calls run in that tab, as you. The package is named `misha-browser`.
 
-- **Setting up the Misha app?** Follow [Get started](https://docs.dumdummisha.ai/start/get-started). Misha installs the native host itself, so you need none of the build steps below.
+- **Setting up Misha 0.2?** [Add Misha Browser from the Chrome Web Store](https://chromewebstore.google.com/detail/misha-browser/nhedacaoeaehebjdjbppfhfcofmmijbn) in Chrome or Brave on your Mac, then reload any open Slack tabs. The extension is unlisted, so use this link instead of searching. [Get started](https://docs.dumdummisha.ai/start/get-started#browser) covers setup. Misha installs the native host for you.
 - **Building on the client library?** See [Library API](#library-api).
 
-Status: macOS only, in Chrome or Brave. The extension has no Chrome Web Store listing yet, so you load it unpacked.
+If you installed the extension manually for Misha 0.2, remove the unpacked copy before installing the store version.
 
 ## How it fits together
 
@@ -94,7 +94,7 @@ pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm test
 ## Related repositories
 
 - [dumdummisha/docs](https://github.com/dumdummisha/docs): the documentation site at [docs.dumdummisha.ai](https://docs.dumdummisha.ai), including the Misha app's setup, privacy policy and architecture.
-- [dumdummisha/desktop-downloads](https://github.com/dumdummisha/desktop-downloads): signed Misha desktop builds. Its update feed served the old app; the current Misha app does not update itself.
+- [dumdummisha/desktop-downloads](https://github.com/dumdummisha/desktop-downloads): signed Misha desktop builds and updates.
 
 ## Licence
 

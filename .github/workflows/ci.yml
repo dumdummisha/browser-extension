@@ -46,8 +46,9 @@ jobs:
           ${{ github.event.pull_request.head.sha || github.sha }}
 
   # The native host does not run on Windows, so this job lists its own steps: the install, the gates that start no host,
-  # the specs (each one that needs the host skips itself on Windows with its reason) and the install as a git
-  # dependency. The steps run in the runner's default shell, PowerShell, and pnpm runs package scripts through cmd.exe.
+  # the specs (one that needs the host, or a tool Windows lacks, skips itself there with its reason) and the install as
+  # a git dependency. The steps run in the runner's default shell, PowerShell, and pnpm runs package scripts through
+  # cmd.exe.
   # Git Bash has POSIX tools on its PATH, so a script written for sh could pass under it and still fail on a machine
   # without them.
   windows:

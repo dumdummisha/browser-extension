@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it, type TestContext } from 'node:test'
+import { BUSY_WAIT_MS, within } from '../host/testing.js'
 import {
   blockedHolder,
   ELECTRON_RUNTIME,
@@ -196,7 +197,12 @@ for (const runtime of [NODE_RUNTIME, ELECTRON_RUNTIME]) {
       prober.send({ op: 'connect', id: 'busy', name, ...READING })
       await prober.take('connect-issued', (event) => event.id === 'busy')
       await holder.kill()
-      const busyConnect = await prober.take('connect', (event) => event.id === 'busy')
+
+      const busyConnect = await within(
+        prober.take('connect', (event) => event.id === 'busy'),
+        BUSY_WAIT_MS,
+        "The waiting connect's end after the holder died"
+      )
 
       // Assert
       report(context, runtime, { busyConnect })

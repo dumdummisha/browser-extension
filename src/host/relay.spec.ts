@@ -10,7 +10,6 @@ import { describe, it, type TestContext } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
 import {
   blockedHolder,
-  BUSY_WAIT_MS,
   ELECTRON_RUNTIME,
   NODE_RUNTIME,
   PENDING_INSTANCES,
@@ -23,6 +22,7 @@ import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import { FILE_CHUNK_BYTES, slackEventKey } from '../protocol/slack.js'
 import { startNativeHostRelay, type TakeoverStep } from './relay.js'
 import {
+  BUSY_WAIT_MS,
   createQueue,
   drained,
   EXTENSION_HELLO,
@@ -76,6 +76,12 @@ const eventAt = (ts: string): BridgeEvent => {
 }
 
 const tempDir = (context: TestContext): Promise<string> => temporaryDirectory(context, 'misha-relay-')
+
+// Whether an error's message starts with prefix: a Windows pipe name holds backslashes a RegExp would read as escapes.
+const startingWith =
+  (prefix: string) =>
+  (error: unknown): boolean =>
+    error instanceof Error && error.message.startsWith(prefix)
 
 // Where a relay of the test's own listens: a socket in a bridge folder of the test's own on macOS, a pipe name of its
 // own on Windows.
@@ -1301,7 +1307,7 @@ describe('[host] Relay - takeover handshake', () => {
       context.after(() => new Promise((resolve) => holder.close(resolve)))
 
       // Act + Assert
-      await assert.rejects(startRelayIn(socketPath), { message: new RegExp(`^Could not take ${socketPath} over`, 'u') })
+      await assert.rejects(startRelayIn(socketPath), startingWith(`Could not take ${socketPath} over`))
       const told = await received.next()
       assert.ok(typeof told === 'object' && told !== null && 'reason' in told && 'local' in told)
 
@@ -1624,13 +1630,10 @@ describe('[host] Relay - pipe takeover on Windows', { skip: WINDOWS_TAKEOVER }, 
     const newcomer = takeOverObserved(context, socketPath, null)
 
     // Assert
-    await assert.rejects(newcomer.taking, (error: unknown) => {
-      assert.ok(error instanceof Error)
-      assert.ok(
-        error.message.startsWith(`Could not take ${socketPath} over: The browser bridge between the native host`)
-      )
-      return true
-    })
+    await assert.rejects(
+      newcomer.taking,
+      startingWith(`Could not take ${socketPath} over: The browser bridge between the native host`)
+    )
 
     assert.deepEqual(newcomer.steps, ['binding', 'in-use', 'connecting', 'requested'])
     assert.equal(accepted.size(), 1)
@@ -1784,8 +1787,11 @@ describe('[host] Relay - pipe takeover on Windows', { skip: WINDOWS_TAKEOVER }, 
     await holder.kill()
     const server = await newcomer.taking
 
-    // Assert
-    assert.deepEqual(newcomer.steps, ['binding', 'in-use', 'connecting', 'binding', 'bound'])
+    // Assert - the dying process may still hold instances when the host binds again, which sends it round once more
+    context.diagnostic(`steps: ${newcomer.steps.join(' ')}`)
+    assert.deepEqual(newcomer.steps.slice(0, 3), ['binding', 'in-use', 'connecting'])
+    assert.deepEqual(newcomer.steps.slice(-2), ['binding', 'bound'])
+    assert.equal(newcomer.steps.includes('requested'), false)
     assert.equal(server.listening, true)
   })
 

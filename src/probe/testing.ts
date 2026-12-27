@@ -22,9 +22,6 @@ export const RELAY_PEER = fileURLToPath(new URL('relay-peer.js', import.meta.url
 // the default is PENDING_INSTANCES.
 const PENDING_INSTANCES_VARIABLE = 'NODE_PENDING_PIPE_INSTANCES'
 export const PENDING_INSTANCES = 4
-// How long libuv waits in one WaitNamedPipeW call for a free instance of a pipe whose instances are all taken (uv's
-// src/win/pipe.c).
-export const BUSY_WAIT_MS = 30_000
 
 const packageRequire = createRequire(import.meta.url)
 

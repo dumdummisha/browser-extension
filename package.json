@@ -27,8 +27,8 @@
     }
   },
   "scripts": {
-    "build": "rm -rf dist && tsc && node scripts/build-extension.js",
-    "store-archive": "rm -rf dist && tsc && node scripts/build-extension.js --store",
+    "build": "node scripts/clean-dist.js && tsc && node scripts/build-extension.js",
+    "store-archive": "node scripts/clean-dist.js && tsc && node scripts/build-extension.js --store",
     "install-host": "node dist/host/install.js dist/extension",
     "review": "node dist/review/review.js",
     "disclosures": "tsc && node dist/disclosures/generate.js",
@@ -37,7 +37,7 @@
     "lint": "oxlint",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
-    "test": "pnpm run build && node --test 'dist/**/*.spec.js'",
+    "test": "pnpm run build && node --test \"dist/**/*.spec.js\"",
     "prepare": "pnpm run build"
   },
   "packageManager": "pnpm@11.11.0",

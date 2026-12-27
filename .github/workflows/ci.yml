@@ -67,6 +67,13 @@ jobs:
           node --test "dist/protocol/**/*.spec.js" "dist/service-worker/**/*.spec.js" "dist/disclosures/**/*.spec.js"
           "dist/store/icons.spec.js" "dist/client/download-stream.spec.js"
 
+      # The pipe probes run their peers on Node and on Electron as Node; the install leaves Electron's binary out.
+      - name: Download Electron for the pipe probes
+        run: node node_modules/electron/install.js
+
+      - name: Pipe probes
+        run: node --test "dist/probe/**/*.spec.js"
+
       # A consumer installs this package as a git dependency, whose prepare script then builds it on the consumer's
       # machine. pnpm builds a git dependency only with the consumer's approval of that exact commit.
       - name: Install this commit as a git dependency

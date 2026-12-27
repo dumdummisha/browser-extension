@@ -1,3 +1,7 @@
 allowBuilds:
   # The platform binary comes from its optional dependency, so the install script is not needed.
   esbuild: false
+  # Its install script downloads the Electron binary, which only the Windows pipe probe runs and a consumer that builds
+  # this package from git does not need. The probe's first require of electron downloads it, as does
+  # node node_modules/electron/install.js.
+  electron: false

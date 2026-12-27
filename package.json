@@ -47,6 +47,7 @@
   "devDependencies": {
     "@types/chrome": "0.3.7",
     "@types/node": "25.1.0",
+    "electron": "45.7.0",
     "esbuild": "0.28.2",
     "fake-indexeddb": "6.2.8",
     "oxfmt": "0.58.0",
@@ -58,6 +59,7 @@
     "dist",
     "!dist/**/*.spec.*",
     "!dist/disclosures",
+    "!dist/probe",
     "!dist/review",
     "!dist/store",
     "!dist/store-archive"

@@ -1,0 +1,83 @@
+# The gates a change passes before review: types, lint, format and every test on macOS, and on Windows the build, the
+# gates and the tests listed in its job.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# The gates read the repository and nothing else: no write, no secret.
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      # Each action is pinned to a reviewed commit, its release named beside it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No later step pushes or fetches, so the token is not left in the checkout's git config.
+          persist-credentials: false
+
+      # The pnpm version package.json's packageManager pins.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # The Node major mise.toml pins.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run lint
+      - run: pnpm run format:check
+      - run: pnpm test
+
+  windows:
+    runs-on: windows-latest
+    # Bash (Git for Windows, on the runner) runs the steps, so they read as on macOS; pnpm still runs the package's
+    # scripts through cmd.exe, as it does on a Windows machine.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      # The install runs the package's prepare script, which builds dist/.
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm run typecheck
+      - run: pnpm run lint
+      - run: pnpm run format:check
+
+      # The specs that start no native host and use no Unix socket.
+      - name: Tests of the protocol, the service worker, the store packet and the download stream
+        run: >-
+          node --test "dist/protocol/**/*.spec.js" "dist/service-worker/**/*.spec.js" "dist/disclosures/**/*.spec.js"
+          "dist/store/icons.spec.js" "dist/client/download-stream.spec.js"
+
+      # A consumer installs this package as a git dependency, whose prepare script then builds it on the consumer's
+      # machine. pnpm builds a git dependency only with the consumer's approval of that exact commit.
+      - name: Install this commit as a git dependency
+        working-directory: ${{ runner.temp }}
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          mkdir consumer
+          cd consumer
+          printf '{ "name": "consumer", "private": true }\n' > package.json
+          printf 'allowBuilds:\n  misha-browser@https://codeload.github.com/%s/tar.gz/%s: true\n' "$GITHUB_REPOSITORY" "$COMMIT" > pnpm-workspace.yaml
+          pnpm add "github:$GITHUB_REPOSITORY#$COMMIT"
+          test -f node_modules/misha-browser/dist/host/native-host.js
+          test -f node_modules/misha-browser/dist/client/index.js

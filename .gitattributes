@@ -1,0 +1,3 @@
+# Every text file is checked out with LF on every system, so the format check reads the same bytes on Windows, whose
+# git defaults to CRLF checkouts, as on macOS.
+* text=auto eol=lf

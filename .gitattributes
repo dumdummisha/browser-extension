@@ -1,0 +1,4 @@
+# Every text file is checked out with LF on every system. Git for Windows converts text to CRLF on checkout by default
+# (its installer sets core.autocrlf=true), and the format check and the spec that compares docs/store-permissions.md
+# with its rendering must read the same bytes there as on macOS.
+* text=auto eol=lf

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { TAKEOVER_STEPS } from '../host/relay.js'
 
 // What the pipe probes tell a peer process (pipe-peer.ts) to do, one JSON line each on its stdin, and what it reports
 // on its stdout, one JSON line per event. An outcome is what the operation reached (listening, connected, written) or
@@ -36,6 +37,8 @@ export const PeerEventSchema = z.discriminatedUnion('event', [
   z.object({ event: z.literal('listen'), outcome: z.string(), ms: z.number() }),
   z.object({ event: z.literal('accepted'), index: z.number() }),
   z.object({ event: z.literal('received'), index: z.number(), text: z.string() }),
+  // An accepted connection closed, by either end.
+  z.object({ event: z.literal('closed'), index: z.number() }),
   z.object({ event: z.literal('listener-closed') }),
   z.object({ event: z.literal('destroyed'), count: z.number() }),
   // The connect call returned: the open of the pipe was tried, and its outcome follows as connect.
@@ -44,6 +47,8 @@ export const PeerEventSchema = z.discriminatedUnion('event', [
   z.object({ event: z.literal('cut'), id: z.string() }),
   z.object({ event: z.literal('written'), id: z.string(), outcome: z.string() }),
   z.object({ event: z.literal('released') }),
+  // A relay peer's takeover step (relay.ts TakeoverStep), ms after the peer started its relay.
+  z.object({ event: z.literal('step'), step: z.enum(TAKEOVER_STEPS), ms: z.number() }),
 ])
 
 export type PeerEvent = z.infer<typeof PeerEventSchema>

@@ -1,13 +1,30 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { NATIVE_HOST_NAME } from '../protocol/messages.js'
 
-// The native host's socket and launcher, in a folder only this user can open, since whoever reaches the socket acts in
-// the user's signed-in Slack. The browser starts the host with almost no environment, so the place is fixed.
+// Where the native host's relay listens for a user whose home folder is home: the path Node's net module listens on
+// and connects to. Whoever reaches the relay acts in the user's signed-in Slack, and the browser starts the host with
+// almost no environment, so the place is fixed per user. On macOS it is a socket in a folder only this user can open.
+// Node reaches no Unix socket on Windows, only a named pipe, so there it is one fixed pipe per user, named after the
+// socket path the same rule gives under that home: \\.\pipe\misha-browser- followed by the lowercase hex SHA-256 digest
+// of that path's UTF-8 bytes. Every client that computes the address must compute exactly this.
+export const socketPathIn = (home: string): string => {
+  const socketPath = join(home, '.misha', 'browser-bridge', 'bridge.sock')
+  if (process.platform !== 'win32') {
+    return socketPath
+  }
+
+  return `\\\\.\\pipe\\misha-browser-${createHash('sha256').update(socketPath).digest('hex')}`
+}
+
+// The installer's folder: the launcher it writes, and on Windows the manifest whose path it registers.
 export const BRIDGE_DIR = join(homedir(), '.misha', 'browser-bridge')
-export const SOCKET_PATH = join(BRIDGE_DIR, 'bridge.sock')
-export const LAUNCHER_PATH = join(BRIDGE_DIR, 'native-host')
+export const SOCKET_PATH = socketPathIn(homedir())
+export const LAUNCHER_PATH = join(BRIDGE_DIR, process.platform === 'win32' ? 'native-host.bat' : 'native-host')
+export const MANIFEST_PATH = join(BRIDGE_DIR, `${NATIVE_HOST_NAME}.json`)
 
 const ROOT_UID = 0
 const GROUP_WRITE_BIT = 0o020

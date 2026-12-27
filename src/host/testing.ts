@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type Server, type ServerOpts, type Socket } from 'node:net'
@@ -129,6 +130,9 @@ export const listenOn = async (
 
 // Lets what one end already wrote reach the other, so a queue that stays empty means nothing more went out.
 export const drained = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
+// A pipe name no other test uses: where a relay of the test's own listens on Windows (paths.ts socketPathIn).
+export const testPipeName = (): string => `\\\\.\\pipe\\misha-browser-test-${randomUUID()}`
 
 // A folder of the test's own in the system's temporary folder, removed with what it holds once the test ends.
 export const temporaryDirectory = async (context: TestContext, prefix: string): Promise<string> => {

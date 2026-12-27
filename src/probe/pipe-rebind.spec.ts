@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { describe, it, type TestContext } from 'node:test'
 import {
+  blockedHolder,
   ELECTRON_RUNTIME,
   type IPeer,
   type IRuntime,
   NODE_RUNTIME,
   pipeName,
-  releasePipe,
   startPeer,
   WINDOWS_ONLY,
 } from './testing.js'
@@ -15,10 +15,6 @@ import {
 // separate processes on each runtime the native host runs on. A host that takes the bridge over binds its name the
 // moment its connection to the holder is cut, so the name must bind at once once every server end of the holder is
 // gone, whatever its old clients hold. Each case reports what it measured as a diagnostic.
-
-// libuv's default number of pending instances a listener keeps (uv's src/win/pipe.c); the peers run without
-// NODE_PENDING_PIPE_INSTANCES, which would change it.
-const PENDING_INSTANCES = 4
 
 const NOT_READING = { isReading: false, isListeningOnCut: false }
 const READING = { isReading: true, isListeningOnCut: false }
@@ -176,15 +172,7 @@ for (const runtime of [NODE_RUNTIME, ELECTRON_RUNTIME]) {
     it('should hold a connect while every pending instance is taken, and connect it once the holder accepts again', async (context) => {
       // Arrange
       const name = pipeName()
-      const [holder, prober] = [startPeer(context, runtime), startPeer(context, runtime)]
-      const release = await releasePipe(context)
-      await listening(holder, name)
-      holder.send({ op: 'block', release: release.name })
-      await release.held
-
-      for (let index = 0; index < PENDING_INSTANCES; index += 1) {
-        await connected(prober, `pending-${index}`, name, READING)
-      }
+      const { holder, prober, release } = await blockedHolder(context, runtime, name)
 
       // Act
       prober.send({ op: 'connect', id: 'busy', name, ...READING })
@@ -196,6 +184,23 @@ for (const runtime of [NODE_RUNTIME, ELECTRON_RUNTIME]) {
       // Assert
       report(context, runtime, { busyConnect })
       assert.equal(busyConnect.outcome, 'connected')
+    })
+
+    // A connect that found a free instance would have connected before the holder died, so ENOENT shows it waited.
+    it('should hold a connect while every pending instance is taken, and end it with ENOENT once the holder is killed', async (context) => {
+      // Arrange
+      const name = pipeName()
+      const { holder, prober } = await blockedHolder(context, runtime, name)
+
+      // Act
+      prober.send({ op: 'connect', id: 'busy', name, ...READING })
+      await prober.take('connect-issued', (event) => event.id === 'busy')
+      await holder.kill()
+      const busyConnect = await prober.take('connect', (event) => event.id === 'busy')
+
+      // Assert
+      report(context, runtime, { busyConnect })
+      assert.equal(busyConnect.outcome, 'ENOENT')
     })
   })
 }

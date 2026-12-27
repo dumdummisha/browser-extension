@@ -1,24 +1,30 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import type { Socket } from 'node:net'
 import type { TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { listenOn } from '../host/testing.js'
+import { listenOn, testPipeName } from '../host/testing.js'
 import { createLineReader, encodeLine } from '../protocol/framing.js'
 import { type PeerCommand, type PeerEvent, PeerEventSchema } from './peer-messages.js'
 
-// Spec helpers for the Windows pipe probes: the runtimes a peer runs on, peer processes (pipe-peer.ts) the test drives,
-// a pipe name of the test's own, and the release pipe that ends a blocked peer's block.
+// Spec helpers for the Windows pipe probes and takeover tests: the runtimes a peer runs on, peer processes the test
+// drives (pipe-peer.ts, and relay-peer.ts, a host's relay in a process of its own), and the release pipe that ends a
+// blocked peer's block.
 
-// Windows named pipes are what the probes measure; anywhere else a pipe name names no pipe.
+// Windows named pipes are what these measure; anywhere else a pipe name names no pipe.
 export const WINDOWS_ONLY = process.platform === 'win32' ? false : 'it measures Windows named pipes'
 
-const PEER_SCRIPT = fileURLToPath(new URL('pipe-peer.js', import.meta.url))
-// libuv reads this variable for the number of pending instances a listener keeps; without it, the default is four.
+export const PIPE_PEER = fileURLToPath(new URL('pipe-peer.js', import.meta.url))
+export const RELAY_PEER = fileURLToPath(new URL('relay-peer.js', import.meta.url))
+// libuv reads this variable for the number of pending instances a listener keeps (uv's src/win/pipe.c); without it,
+// the default is PENDING_INSTANCES.
 const PENDING_INSTANCES_VARIABLE = 'NODE_PENDING_PIPE_INSTANCES'
+export const PENDING_INSTANCES = 4
+// How long libuv waits in one WaitNamedPipeW call for a free instance of a pipe whose instances are all taken (uv's
+// src/win/pipe.c).
+export const BUSY_WAIT_MS = 30_000
 
 const packageRequire = createRequire(import.meta.url)
 
@@ -40,8 +46,12 @@ export interface IPeer {
     kind: TKind,
     isMatch?: (event: EventOf<TKind>) => boolean
   ) => Promise<EventOf<TKind>>
+  // Ends the peer's stdin: a pipe peer exits, and a relay peer's browser pipe ends.
+  readonly endInput: () => void
   // Ends the peer's process at once, as a crash would, and resolves once it exited.
   readonly kill: () => Promise<void>
+  // Resolves with the exit code once the process exited.
+  readonly exited: Promise<number | null>
 }
 
 export interface IReleasePipe {
@@ -83,17 +93,24 @@ export const ELECTRON_RUNTIME: IRuntime = {
   electron: () => z.object({ version: z.string() }).parse(packageRequire('electron/package.json')).version,
 }
 
-// A pipe name no other test uses.
-export const pipeName = (): string => `\\\\.\\pipe\\misha-browser-probe-${randomUUID()}`
+// A pipe name no other test or probe uses.
+export const pipeName = testPipeName
 
 const isOfKind = <TKind extends PeerEvent['event']>(event: PeerEvent, kind: TKind): event is EventOf<TKind> =>
   event.event === kind
 
-// A peer on runtime, ended when the test ends if it still runs.
-export const startPeer = (context: TestContext, runtime: IRuntime): IPeer => {
+// A peer process running script with args on runtime, ended when the test ends if it still runs.
+export const startPeer = (
+  context: TestContext,
+  runtime: IRuntime,
+  script = PIPE_PEER,
+  args: readonly string[] = []
+): IPeer => {
   const { executable, env } = runtime.launch()
-  const child = spawn(executable, [PEER_SCRIPT], { env, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
-  const exited = once(child, 'close')
+  const child = spawn(executable, [script, ...args], { env, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
+  const exited = once(child, 'close').then(() => child.exitCode)
+  // A start that fails rejects every wait on the peer instead, and the hook below awaits this again.
+  exited.catch(() => undefined)
   const unclaimed: PeerEvent[] = []
   const waiters: IWaiter[] = []
   const state: { ended: Error | null } = { ended: null }
@@ -125,6 +142,8 @@ export const startPeer = (context: TestContext, runtime: IRuntime): IPeer => {
     'data',
     createLineReader((raw) => deliver(PeerEventSchema.parse(raw)))
   )
+  // A peer that exits first sees its stdin close; what the test still writes to it goes nowhere.
+  child.stdin.on('error', () => undefined)
 
   child.once('close', (code, signal) => {
     state.ended = new Error(`The peer on ${runtime.name} exited (code ${code}, signal ${signal})`)
@@ -166,7 +185,41 @@ export const startPeer = (context: TestContext, runtime: IRuntime): IPeer => {
     child.stdin.write(encodeLine(command))
   }
 
-  return { send, take, kill }
+  return { send, take, endInput: () => child.stdin.end(), kill, exited }
+}
+
+// A host's relay on name in a process of its own (relay-peer.ts), reporting each takeover step.
+export const startRelayPeer = (context: TestContext, runtime: IRuntime, name: string): IPeer =>
+  startPeer(context, runtime, RELAY_PEER, [name])
+
+// A holder of name whose event loop stands still with every pending instance connected by the prober, so the next
+// connect to name finds no free instance and waits in libuv until the holder is released or the name goes away.
+export const blockedHolder = async (
+  context: TestContext,
+  runtime: IRuntime,
+  name: string
+): Promise<{ holder: IPeer; prober: IPeer; release: IReleasePipe }> => {
+  const [holder, prober] = [startPeer(context, runtime), startPeer(context, runtime)]
+  const release = await releasePipe(context)
+  holder.send({ op: 'listen', name })
+  const listen = await holder.take('listen')
+  if (listen.outcome !== 'listening') {
+    throw new Error(`The holder could not listen on ${name}: ${listen.outcome}`)
+  }
+
+  holder.send({ op: 'block', release: release.name })
+  await release.held
+
+  for (let index = 0; index < PENDING_INSTANCES; index += 1) {
+    const id = `pending-${index}`
+    prober.send({ op: 'connect', id, name, isReading: true, isListeningOnCut: false })
+    const connect = await prober.take('connect', (event) => event.id === id)
+    if (connect.outcome !== 'connected') {
+      throw new Error(`The prober could not take a pending instance of ${name}: ${connect.outcome}`)
+    }
+  }
+
+  return { holder, prober, release }
 }
 
 // The pipe a blocked peer's worker connects to (peer-release.ts); release cuts that connection, which ends the block.

@@ -33,6 +33,7 @@ const listen = (name: string): void => {
     socket.setEncoding('utf8')
     socket.on('error', () => undefined)
     socket.on('data', (text: string) => report({ event: 'received', index, text }))
+    socket.on('close', () => report({ event: 'closed', index }))
     report({ event: 'accepted', index })
   })
 

@@ -38,19 +38,27 @@ import {
 } from '../protocol/messages.js'
 import { ensurePrivateDir } from './paths.js'
 
+// The steps of a takeover on Windows, as tests and probes observe them: a bind of the pipe name is tried, it bound, or
+// another process holds the name; a connect to the holder was issued; the takeover lines were written to the holder.
+export const TAKEOVER_STEPS = ['binding', 'bound', 'in-use', 'connecting', 'requested'] as const
+export type TakeoverStep = (typeof TAKEOVER_STEPS)[number]
+
 interface IRelayOptions {
   // The browser's end of the native messaging pipe: frames from the extension arrive on input, go out on output.
   readonly input: Readable
   readonly output: Writable
+  // Where the relay listens: a socket path on macOS, a pipe name on Windows (paths.ts socketPathIn).
   readonly socketPath: string
   // The package version the host names in its hello (component-version.ts).
   readonly componentVersion: string
-  // How long a host taking the socket over waits for the holder's hello and for the holder to let go, in milliseconds;
-  // when it passes, this host gives up, releases the bridge lock and leaves the holder's socket in place. null sets no
-  // deadline, so only a refusal, an answer or the end of the browser's pipe ends the takeover. Its production value
-  // has to come from a measurement of host startup and takeover on the supported Macs, or from the owner: none exists
-  // yet, which is a release-readiness prerequisite (native-host.ts).
+  // How long a host taking the bridge over waits for the holder's hello and for the holder to let go, in
+  // milliseconds; when it passes, this host gives up and leaves the holder in place (on macOS it also releases the
+  // bridge lock). null sets no deadline, so only a refusal, an answer or the end of the browser's pipe ends the
+  // takeover. Its production value has to come from a measurement of host startup and takeover on the supported
+  // systems, or from the owner: none exists yet, which is a release-readiness prerequisite (native-host.ts).
   readonly takeoverDeadlineMs: number | null
+  // Told each step of a takeover on Windows as it happens; the host passes nothing.
+  readonly onTakeoverStep?: (step: TakeoverStep) => void
 }
 
 // The host's extension leg (protocol handshake.ts). It never returns to awaiting-hello, and an incompatible leg stays so
@@ -369,6 +377,227 @@ const clearSocketPath = async (socketPath: string, componentVersion: string, sto
   rmSync(socketPath)
 }
 
+// macOS: takes the socket path for this host under the bridge lock, then binds it, owner-only. A browser's pipe that
+// ended meanwhile leaves the path to whoever holds it.
+const takeSocketPath = async (
+  server: Server,
+  socketPath: string,
+  componentVersion: string,
+  stop: AbortSignal,
+  pipe: { readonly isOpen: boolean }
+): Promise<void> => {
+  const lock = await lockBridge(socketPath, stop)
+
+  try {
+    await clearSocketPath(socketPath, componentVersion, stop)
+
+    if (!pipe.isOpen) {
+      return
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(socketPath, resolve)
+    })
+
+    chmodSync(socketPath, 0o600)
+  } finally {
+    await lock.close()
+  }
+}
+
+// Windows: binds the bridge's pipe name. True once this host holds it; false when another process holds it, since
+// Windows refuses the first instance of a pipe whose name exists (EADDRINUSE). Any other failure rejects.
+const bindPipeName = (server: Server, name: string): Promise<boolean> =>
+  new Promise((resolve, reject) => {
+    const onListening = (): void => {
+      server.off('error', onError)
+      resolve(true)
+    }
+
+    const onError = (error: NodeJS.ErrnoException): void => {
+      server.off('listening', onListening)
+
+      if (error.code === 'EADDRINUSE') {
+        resolve(false)
+      } else {
+        reject(error)
+      }
+    }
+
+    server.once('listening', onListening)
+    server.once('error', onError)
+    server.listen(name)
+  })
+
+// Windows: connects to the relay holding the bridge's pipe name; null when the name went away since the bind found it
+// held (ENOENT), so the caller binds again. Any other failure rejects: a failed connect does not show that the holder
+// is gone. While every instance the holder keeps for new connections is taken, libuv waits for one in a thread nothing
+// interrupts, so stop settles the connect at once and destroys the connection, and libuv closes a pipe that opens
+// after that on arrival.
+const connectToHolder = (name: string, stop: AbortSignal): Promise<Socket | null> =>
+  new Promise((resolve, reject) => {
+    const holder = createConnection(name)
+
+    const settle = (): void => {
+      stop.removeEventListener('abort', onStop)
+      holder.off('connect', onConnect)
+      holder.off('error', onError)
+    }
+
+    const onConnect = (): void => {
+      settle()
+      resolve(holder)
+    }
+
+    const onError = (error: NodeJS.ErrnoException): void => {
+      settle()
+
+      if (error.code === 'ENOENT') {
+        resolve(null)
+      } else {
+        reject(error)
+      }
+    }
+
+    const onStop = (): void => {
+      settle()
+      holder.destroy()
+      reject(takeoverStopped(name, stop))
+    }
+
+    holder.once('connect', onConnect)
+    holder.once('error', onError)
+    stop.addEventListener('abort', onStop, { once: true })
+
+    if (stop.aborted) {
+      onStop()
+    }
+  })
+
+// Windows: asks the relay holding the bridge's pipe name to let go, with the lines takeOver sends on macOS. Three
+// things differ. The lines go out with write, not end: a Windows pipe has no half-close, and libuv ends the read of a
+// pipe whose writing side shut down on a short timer, which could settle this wait before the holder let go. A stop
+// settles the attempt at once, without waiting for the connection to close. And the attempt resolves when the holder
+// cuts the connection, before its hello too: a live holder greets every connection at once and cuts one only when it
+// lets the bridge go, to this host or to another host taking it over at the same time, so the caller then binds again.
+// Once the takeover line is written the holder may let go whatever happens here, and a stopped host still never binds.
+// What this host finds itself ends the start with its error and never sends it back to the bind: a line that does not
+// read, a holder of another revision or whose hello does not read (refused with the diagnostic, as on macOS), and the
+// holder's refusal of this host's hello.
+const takeOverPipe = (
+  holder: Socket,
+  name: string,
+  local: IHandshakeEnd,
+  stop: AbortSignal,
+  onStep: (step: TakeoverStep) => void
+): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const state = { isGreeted: false, isSettled: false }
+
+    const settle = (failure: Error | null): void => {
+      if (state.isSettled) {
+        return
+      }
+
+      state.isSettled = true
+      stop.removeEventListener('abort', onStop)
+
+      if (failure === null) {
+        resolve()
+      } else {
+        reject(failure)
+      }
+    }
+
+    const onStop = (): void => {
+      settle(takeoverStopped(name, stop))
+      holder.destroy()
+    }
+
+    const readLines = createLineReader((raw) => {
+      if (state.isGreeted) {
+        const diagnostic = BridgeIncompatibleSchema.safeParse(raw)
+        if (diagnostic.success && diagnostic.data.leg === 'host-client') {
+          settle(new Error(`Could not take ${name} over: ${incompatibilityMessage(diagnostic.data)}`))
+          holder.destroy()
+        }
+
+        return
+      }
+
+      state.isGreeted = true
+
+      const reading = readHello(raw, HostHelloSchema, local, 'host-client')
+      if (reading.kind === 'incompatible') {
+        settle(new Error(`Could not take ${name} over: ${incompatibilityMessage(reading.diagnostic)}`))
+        holder.write(encodeLine(reading.diagnostic), () => holder.destroy())
+        return
+      }
+
+      const hello: ClientHello = { type: 'hello', role: 'takeover', ...protocolOf(local) }
+      holder.write(`${encodeLine(hello)}${encodeLine({ type: 'takeover' } satisfies Takeover)}`)
+      onStep('requested')
+    }, CLIENT_LINE_MAX_LENGTH)
+
+    holder.setEncoding('utf8')
+
+    holder.on('data', (chunk: string) => {
+      try {
+        readLines(chunk)
+      } catch (error) {
+        settle(new Error(`The relay holding ${name} sent a line that does not read`, { cause: error }))
+        holder.destroy()
+      }
+    })
+
+    // A failed read or write is the holder's cut, which the close that follows reports.
+    holder.on('error', () => undefined)
+    holder.once('close', () => settle(null))
+    stop.addEventListener('abort', onStop, { once: true })
+
+    if (stop.aborted) {
+      onStop()
+    }
+  })
+
+// Windows: takes the bridge's pipe name for this host. The bind is the one decision of who holds it: whoever binds
+// serves, and a host that finds the name held asks the holder to let go and binds again once the holder cut the
+// connection, or once the name went away before a connection was made. Each new bind follows such a change of the
+// holder, never a timer. A stopped host never binds.
+const takePipeName = async (
+  server: Server,
+  name: string,
+  componentVersion: string,
+  stop: AbortSignal,
+  onStep: (step: TakeoverStep) => void
+): Promise<void> => {
+  const local: IHandshakeEnd = { role: 'takeover', componentVersion }
+
+  for (;;) {
+    if (stop.aborted) {
+      throw takeoverStopped(name, stop)
+    }
+
+    onStep('binding')
+
+    if (await bindPipeName(server, name)) {
+      onStep('bound')
+      return
+    }
+
+    onStep('in-use')
+    // Node opens the pipe, or starts libuv's wait for a free instance, inside the call.
+    const connecting = connectToHolder(name, stop)
+    onStep('connecting')
+    const holder = await connecting
+
+    if (holder !== null) {
+      await takeOverPipe(holder, name, local, stop, onStep)
+    }
+  }
+}
+
 // The browser starts one host per extension connection, and every client process connects to its socket. Each leg
 // opens with both hellos (protocol handshake.ts): the extension's native leg, and each client's socket leg, which the
 // relay greets at once whatever its extension leg says, followed by that leg's state. Once a client agreed and the
@@ -388,6 +617,7 @@ export const startNativeHostRelay = async ({
   socketPath,
   componentVersion,
   takeoverDeadlineMs,
+  onTakeoverStep = () => undefined,
 }: IRelayOptions): Promise<Server> => {
   const local: IHandshakeEnd = { role: 'host', componentVersion }
   const hello: HostHello = { type: 'hello', role: 'host', ...protocolOf(local) }
@@ -566,14 +796,19 @@ export const startNativeHostRelay = async ({
         return
       }
       case 'takeover':
-        // A takeover never waits for the extension leg: the host that takes the socket over has its own.
+        // A takeover never waits for the extension leg: the host that takes the socket over has its own. The
+        // connection that asked is cut last, so once the host taking over sees it cut, this relay has closed every
+        // other end of its socket: on Windows that host then binds the pipe name at once.
         TakeoverSchema.parse(raw)
         server.close()
 
         for (const { socket } of clients) {
-          socket.destroy()
+          if (socket !== client.socket) {
+            socket.destroy()
+          }
         }
 
+        client.socket.destroy()
         return
       case 'client':
         if (isHello(raw)) {
@@ -707,10 +942,13 @@ export const startNativeHostRelay = async ({
 
   toExtension(hello)
 
-  // The newest browser to start its host takes the socket over. Only this user may open the folder or the socket. One
-  // deadline and the pipe's end stop the whole takeover: the wait for the bridge lock, the connect to the holder and the
-  // exchange with it. A pipe that ended meanwhile leaves the socket to whoever holds it.
-  ensurePrivateDir(dirname(socketPath))
+  // The newest browser to start its host takes the bridge over. On macOS only this user may open the folder or the
+  // socket; on Windows the pipe is in no folder, and the bind of its name decides who holds it. One deadline and the
+  // pipe's end stop the whole takeover: on macOS the wait for the bridge lock, on both the connect to the holder and the
+  // exchange with it.
+  if (process.platform !== 'win32') {
+    ensurePrivateDir(dirname(socketPath))
+  }
 
   const deadline =
     takeoverDeadlineMs === null
@@ -720,24 +958,9 @@ export const startNativeHostRelay = async ({
         }, takeoverDeadlineMs)
 
   try {
-    const lock = await lockBridge(socketPath, takeoverStop.signal)
-
-    try {
-      await clearSocketPath(socketPath, componentVersion, takeoverStop.signal)
-
-      if (!pipe.isOpen) {
-        return server
-      }
-
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(socketPath, resolve)
-      })
-
-      chmodSync(socketPath, 0o600)
-    } finally {
-      await lock.close()
-    }
+    await (process.platform === 'win32'
+      ? takePipeName(server, socketPath, componentVersion, takeoverStop.signal, onTakeoverStep)
+      : takeSocketPath(server, socketPath, componentVersion, takeoverStop.signal, pipe))
   } finally {
     clearTimeout(deadline)
   }

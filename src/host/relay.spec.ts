@@ -8,11 +8,20 @@ import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it, type TestContext } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
+import {
+  blockedHolder,
+  BUSY_WAIT_MS,
+  ELECTRON_RUNTIME,
+  NODE_RUNTIME,
+  PENDING_INSTANCES,
+  startPeer,
+  startRelayPeer,
+} from '../probe/testing.js'
 import type { BridgeEvent } from '../protocol/events.js'
 import { createLineReader, encodeFrame, encodeLine, HOST_MESSAGE_MAX_BYTES } from '../protocol/framing.js'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import { FILE_CHUNK_BYTES, slackEventKey } from '../protocol/slack.js'
-import { startNativeHostRelay } from './relay.js'
+import { startNativeHostRelay, type TakeoverStep } from './relay.js'
 import {
   createQueue,
   drained,
@@ -23,6 +32,7 @@ import {
   startTestRelay,
   TAKEOVER_DEADLINE_MS,
   temporaryDirectory,
+  testPipeName,
 } from './testing.js'
 
 const ACCOUNT = { teamId: 'T0EXAMPLE1', userId: 'U0EXAMPLE1' }
@@ -67,6 +77,29 @@ const eventAt = (ts: string): BridgeEvent => {
 
 const tempDir = (context: TestContext): Promise<string> => temporaryDirectory(context, 'misha-relay-')
 
+// Where a relay of the test's own listens: a socket in a bridge folder of the test's own on macOS, a pipe name of its
+// own on Windows.
+const bridgeAddress = async (context: TestContext): Promise<string> =>
+  process.platform === 'win32' ? testPipeName() : join(await tempDir(context), 'bridge', 'bridge.sock')
+
+// The folder a holder of the test's own listens in on macOS, which the relay would otherwise make; a Windows pipe is in
+// no folder.
+const holderFolder = async (socketPath: string): Promise<void> => {
+  if (process.platform !== 'win32') {
+    await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 })
+  }
+}
+
+const isWindows = process.platform === 'win32'
+// What only macOS has, for the cases that check it.
+const MAC_FOLDER =
+  isWindows && "the bridge folder's owner, mode and ACL checks are macOS's: a Windows pipe is in no folder"
+const MAC_SOCKET_FILE =
+  isWindows && 'a Unix socket is a file a crashed host leaves behind; a Windows pipe goes with its last handle'
+const MAC_HALF_CLOSE = isWindows && 'a Windows pipe has no half-close'
+const MAC_LOCK =
+  isWindows && "the bridge lock is macOS's O_EXLOCK; on Windows the bind decides (Relay - pipe takeover on Windows)"
+
 // Leaves a socket at socketPath that nothing listens on: the process that listened there was killed.
 const leaveStaleSocket = async (socketPath: string): Promise<void> => {
   await mkdir(dirname(socketPath), { mode: 0o700 })
@@ -94,8 +127,7 @@ const openRelayAt = async (context: TestContext, socketPath: string): Promise<IR
   return { server, socketPath, input, extension }
 }
 
-const openRelay = async (context: TestContext): Promise<IRelay> =>
-  openRelayAt(context, join(await tempDir(context), 'bridge', 'bridge.sock'))
+const openRelay = async (context: TestContext): Promise<IRelay> => openRelayAt(context, await bridgeAddress(context))
 
 // A relay whose extension said hello, so its extension leg is ready.
 const startRelayAt = async (context: TestContext, socketPath: string): Promise<IRelay> => {
@@ -105,8 +137,7 @@ const startRelayAt = async (context: TestContext, socketPath: string): Promise<I
   return relay
 }
 
-const startRelay = async (context: TestContext): Promise<IRelay> =>
-  startRelayAt(context, join(await tempDir(context), 'bridge', 'bridge.sock'))
+const startRelay = async (context: TestContext): Promise<IRelay> => startRelayAt(context, await bridgeAddress(context))
 
 const takeOverWith = (socketPath: string, input: PassThrough, takeoverDeadlineMs: number | null): Promise<Server> =>
   startNativeHostRelay({
@@ -164,7 +195,7 @@ const roundTrip = async (relay: IRelay, client: IClient): Promise<void> => {
   assert.deepEqual(await client.inbox.next(), { type: 'reply', id: 99, result: { ok: true } })
 }
 
-describe('[host] Relay - bridge folder', () => {
+describe('[host] Relay - bridge folder', { skip: MAC_FOLDER }, () => {
   it('should make an existing bridge folder others may open owner-only before it binds', async (context) => {
     // Arrange
     const bridgeDir = join(await tempDir(context), 'bridge')
@@ -233,7 +264,7 @@ describe('[host] Relay - bridge folder', () => {
 describe('[host] Relay - socket takeover', () => {
   it('should take the socket over from a live relay, whose closing later leaves the new socket in place', async (context) => {
     // Arrange
-    const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
+    const socketPath = await bridgeAddress(context)
     const older = await startRelayAt(context, socketPath)
     const olderClient = await connectClient(older)
     const olderClientClose = once(olderClient.socket, 'close')
@@ -249,43 +280,51 @@ describe('[host] Relay - socket takeover', () => {
     await roundTrip(newer, await connectClient(newer))
   })
 
-  it('should remove a socket nothing listens on, left by a host that crashed', async (context) => {
-    // Arrange
-    const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
-    await leaveStaleSocket(socketPath)
+  it(
+    'should remove a socket nothing listens on, left by a host that crashed',
+    { skip: MAC_SOCKET_FILE },
+    async (context) => {
+      // Arrange
+      const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
+      await leaveStaleSocket(socketPath)
 
-    const isStaleSocket = (await lstat(socketPath)).isSocket()
+      const isStaleSocket = (await lstat(socketPath)).isSocket()
 
-    // Act
-    const relay = await startRelayAt(context, socketPath)
+      // Act
+      const relay = await startRelayAt(context, socketPath)
 
-    // Assert
-    assert.equal(isStaleSocket, true)
-    await roundTrip(relay, await connectClient(relay))
-  })
-
-  it('should let two hosts that find one stale socket take the path in turn, so neither removes the live one', async (context) => {
-    // Arrange
-    const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
-    await leaveStaleSocket(socketPath)
-
-    // Act
-    const relays = await Promise.all([startRelayAt(context, socketPath), startRelayAt(context, socketPath)])
-    const taken = relays.filter(({ server }) => !server.listening)
-
-    for (const { input } of taken) {
-      input.end()
-      await once(input, 'end')
+      // Assert
+      assert.equal(isStaleSocket, true)
+      await roundTrip(relay, await connectClient(relay))
     }
+  )
 
-    // Assert
-    assert.equal(taken.length, 1)
-    const live = relays.find(({ server }) => server.listening)
-    assert.ok(live !== undefined)
-    await roundTrip(live, await connectClient(live))
-  })
+  it(
+    'should let two hosts that find one stale socket take the path in turn, so neither removes the live one',
+    { skip: MAC_SOCKET_FILE },
+    async (context) => {
+      // Arrange
+      const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
+      await leaveStaleSocket(socketPath)
 
-  it('should leave anything but a socket at the path alone, and fail', async (context) => {
+      // Act
+      const relays = await Promise.all([startRelayAt(context, socketPath), startRelayAt(context, socketPath)])
+      const taken = relays.filter(({ server }) => !server.listening)
+
+      for (const { input } of taken) {
+        input.end()
+        await once(input, 'end')
+      }
+
+      // Assert
+      assert.equal(taken.length, 1)
+      const live = relays.find(({ server }) => server.listening)
+      assert.ok(live !== undefined)
+      await roundTrip(live, await connectClient(live))
+    }
+  )
+
+  it('should leave anything but a socket at the path alone, and fail', { skip: MAC_SOCKET_FILE }, async (context) => {
     // Arrange
     const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
     await mkdir(dirname(socketPath), { mode: 0o700 })
@@ -298,7 +337,7 @@ describe('[host] Relay - socket takeover', () => {
 })
 
 describe('[host] Relay - requests', () => {
-  it('should listen on a socket only its owner can open', async (context) => {
+  it('should listen on a socket only its owner can open', { skip: MAC_FOLDER }, async (context) => {
     // Act
     const { socketPath } = await startRelay(context)
 
@@ -824,7 +863,7 @@ const lineReceived = (socket: Socket): Promise<void> =>
 describe('[host] Relay - a refusal while the client reads slowly', () => {
   it('should send a refused client what its socket holds, then the diagnostic across two drains, then end', async (context) => {
     // Arrange - a host hello longer than a socket holds fills the socket; the extension leg's state waits behind it
-    const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
+    const socketPath = await bridgeAddress(context)
     const hostVersion = 'h'.repeat(FILE_CHUNK_BYTES)
     const { server, input, frames } = await startTestRelay(context, socketPath, hostVersion)
     const relay: IRelay = { server, socketPath, input, extension: frames }
@@ -882,7 +921,7 @@ describe('[host] Relay - a refusal while the client reads slowly', () => {
   })
 })
 
-describe('[host] Relay - a client that half-closes', () => {
+describe('[host] Relay - a client that half-closes', { skip: MAC_HALF_CLOSE }, () => {
   it('should deliver the replies a slow client was already given, in order, then end, cancelling what is pending', async (context) => {
     // Arrange - a large reply fills the socket, a second waits in the queue, and a third request is still pending
     const relay = await startRelay(context)
@@ -1202,7 +1241,7 @@ describe('[host] Relay - extension handshake', () => {
 describe('[host] Relay - takeover handshake', () => {
   it("should let a host take the socket over while the holder's extension has not said hello", async (context) => {
     // Arrange
-    const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
+    const socketPath = await bridgeAddress(context)
     const older = await openRelayAt(context, socketPath)
 
     // Act
@@ -1247,8 +1286,8 @@ describe('[host] Relay - takeover handshake', () => {
   ] as const) {
     it(`should not take the socket from a holder whose hello is a ${reason}, telling it why`, async (context) => {
       // Arrange - a holder that greets each connection and keeps what it is sent
-      const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
-      await mkdir(dirname(socketPath), { mode: 0o700 })
+      const socketPath = await bridgeAddress(context)
+      await holderFolder(socketPath)
       const received = createQueue<unknown>()
 
       const holder = createServer((socket) => {
@@ -1289,7 +1328,7 @@ const startHolder = async (
   readonly received: IQueue<unknown>
   readonly ends: IQueue<unknown>
 }> => {
-  await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 })
+  await holderFolder(socketPath)
   const accepted = createQueue<unknown>()
   const received = createQueue<unknown>()
   const ends = createQueue<unknown>()
@@ -1312,7 +1351,7 @@ const startHolder = async (
 // A deadline far shorter than the tests' own, for the takeovers that are meant to run into it.
 const SHORT_TAKEOVER_DEADLINE_MS = 100
 
-describe('[host] Relay - takeover bounds', () => {
+describe('[host] Relay - takeover bounds', { skip: MAC_LOCK }, () => {
   it('should give up on a silent holder at its deadline, leave its socket in place and release the bridge lock', async (context) => {
     // Arrange
     const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
@@ -1397,7 +1436,7 @@ const lockTakenTwice = async (socketPath: string): Promise<void> => {
   }
 }
 
-describe('[host] Relay - takeover acquisition', () => {
+describe('[host] Relay - takeover acquisition', { skip: MAC_LOCK }, () => {
   it('should give up at its deadline while another host holds the bridge lock, and close the lock it gets later without binding', async (context) => {
     // Arrange - the test holds the bridge lock as another host would
     const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
@@ -1455,5 +1494,320 @@ describe('[host] Relay - takeover acquisition', () => {
     // Assert
     assert.equal(holder.listening, true)
     assert.equal((await lstat(socketPath)).isSocket(), true)
+  })
+})
+
+// A host in this process taking the pipe over, with the takeover steps it reports, in order.
+interface IObservedTakeover {
+  readonly taking: Promise<Server>
+  readonly steps: TakeoverStep[]
+  // When it bound, on this process's clock, or null while it has not.
+  readonly boundAt: () => number | null
+  // Resolves once the host reported step, and rejects if its start settled first.
+  readonly reached: (step: TakeoverStep) => Promise<void>
+}
+
+const takeOverObserved = (
+  context: TestContext,
+  socketPath: string,
+  takeoverDeadlineMs: number | null,
+  input = new PassThrough()
+): IObservedTakeover => {
+  const steps: TakeoverStep[] = []
+  const waiters: { readonly step: TakeoverStep; readonly resolve: () => void }[] = []
+  const state: { boundAt: number | null } = { boundAt: null }
+
+  const onTakeoverStep = (step: TakeoverStep): void => {
+    steps.push(step)
+
+    if (step === 'bound') {
+      state.boundAt = performance.now()
+    }
+
+    for (const waiter of waiters.filter((candidate) => candidate.step === step)) {
+      waiter.resolve()
+    }
+  }
+
+  const taking = startNativeHostRelay({
+    input,
+    output: new PassThrough(),
+    socketPath,
+    componentVersion: HOST_VERSION,
+    takeoverDeadlineMs,
+    onTakeoverStep,
+  })
+
+  // A host that bound serves until its browser's pipe ends.
+  context.after(() => {
+    input.end()
+  })
+
+  const reached = (step: TakeoverStep): Promise<void> => {
+    if (steps.includes(step)) {
+      return Promise.resolve()
+    }
+
+    const settledFirst = taking.then(
+      () => Promise.reject(new Error(`The host bound before it reported ${step}`)),
+      (error: unknown) =>
+        Promise.reject(new Error(`The host's start failed before it reported ${step}`, { cause: error }))
+    )
+
+    return Promise.race([new Promise<void>((resolve) => waiters.push({ step, resolve })), settledFirst])
+  }
+
+  return { taking, steps, boundAt: () => state.boundAt, reached }
+}
+
+// The steps of a host that found the name held, asked the holder to let go and bound once it did.
+const TOOK_OVER: readonly TakeoverStep[] = ['binding', 'in-use', 'connecting', 'requested', 'binding', 'bound']
+
+const WINDOWS_TAKEOVER = !isWindows && 'the takeover of a Windows pipe name; macOS takes the bridge over under its lock'
+
+describe('[host] Relay - pipe takeover on Windows', { skip: WINDOWS_TAKEOVER }, () => {
+  it('should bind at the first try after the holder let go, having asked it once', async (context) => {
+    // Arrange
+    const socketPath = testPipeName()
+    const holder = await startRelayAt(context, socketPath)
+
+    // Act
+    const newcomer = takeOverObserved(context, socketPath, TAKEOVER_DEADLINE_MS)
+    const server = await newcomer.taking
+
+    // Assert
+    assert.deepEqual(newcomer.steps, TOOK_OVER)
+    assert.equal(holder.server.listening, false)
+    assert.equal(server.listening, true)
+  })
+
+  for (const holding of ['a holder', 'no holder'] as const) {
+    it(`should leave one of two hosts that start together listening, the last to bind, with ${holding}`, async (context) => {
+      // Arrange
+      const socketPath = testPipeName()
+
+      if (holding === 'a holder') {
+        await startRelayAt(context, socketPath)
+      }
+
+      // Act
+      const newcomers = [0, 1].map(() => takeOverObserved(context, socketPath, TAKEOVER_DEADLINE_MS))
+      const servers = await Promise.all(newcomers.map(({ taking }) => taking))
+
+      // Assert
+      const listening = servers.map((server) => server.listening)
+      const boundAt = newcomers.map(({ boundAt: at }) => at() ?? Number.NEGATIVE_INFINITY)
+      assert.equal(listening.filter((isListening) => isListening).length, 1)
+      assert.equal(listening.indexOf(true), boundAt.indexOf(Math.max(...boundAt)))
+    })
+  }
+
+  it("should end the start and leave the holder serving when the holder refuses the host's hello", async (context) => {
+    // Arrange - a holder that greets, then answers the takeover hello with its diagnostic and keeps the connection
+    const socketPath = testPipeName()
+    const accepted = createQueue<unknown>()
+    const diagnostic = hostDiagnostic(
+      'revision-mismatch',
+      'host-client',
+      { role: 'takeover' },
+      'restart-browser-and-app'
+    )
+
+    const holder = await listenOn(context, socketPath, {}, (socket) => {
+      accepted.put('accepted')
+      socket.on('error', () => undefined)
+      socket.once('data', () => socket.write(encodeLine(diagnostic)))
+      socket.write(encodeLine(HOST_HELLO))
+    })
+
+    // Act
+    const newcomer = takeOverObserved(context, socketPath, null)
+
+    // Assert
+    await assert.rejects(newcomer.taking, (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.ok(
+        error.message.startsWith(`Could not take ${socketPath} over: The browser bridge between the native host`)
+      )
+      return true
+    })
+
+    assert.deepEqual(newcomer.steps, ['binding', 'in-use', 'connecting', 'requested'])
+    assert.equal(accepted.size(), 1)
+    assert.equal(holder.listening, true)
+  })
+
+  for (const lines of [['not json\n'], [encodeLine(HOST_HELLO), 'not json\n']]) {
+    it(`should end the start without binding again when a holder that stays up sends ${lines.length === 1 ? 'a first line' : 'a line after its hello'} that does not read`, async (context) => {
+      // Arrange
+      const socketPath = testPipeName()
+      const accepted = createQueue<unknown>()
+
+      const holder = await listenOn(context, socketPath, {}, (socket) => {
+        accepted.put('accepted')
+        socket.on('error', () => undefined)
+        socket.write(lines.join(''))
+      })
+
+      // Act
+      const newcomer = takeOverObserved(context, socketPath, null)
+
+      // Assert
+      await assert.rejects(newcomer.taking, {
+        message: `The relay holding ${socketPath} sent a line that does not read`,
+      })
+      assert.equal(newcomer.steps.filter((step) => step === 'binding').length, 1)
+      assert.equal(accepted.size(), 1)
+      assert.equal(holder.listening, true)
+    })
+  }
+
+  it('should bind again when the holder cuts the connection before its hello as it lets go', async (context) => {
+    // Arrange - a holder that lets go of the name the moment the host connects, as one taken over by another host does
+    const socketPath = testPipeName()
+
+    const holder = await listenOn(context, socketPath, {}, (socket) => {
+      holder.close()
+      socket.destroy()
+    })
+
+    // Act
+    const newcomer = takeOverObserved(context, socketPath, null)
+    const server = await newcomer.taking
+
+    // Assert
+    assert.deepEqual(newcomer.steps, ['binding', 'in-use', 'connecting', 'binding', 'bound'])
+    assert.equal(server.listening, true)
+  })
+
+  for (const greeting of [null, HOST_HELLO]) {
+    for (const ending of ['deadline', 'pipe end'] as const) {
+      it(`should give up on a holder silent ${greeting === null ? 'before' : 'after'} its greeting at the ${ending}, and never bind`, async (context) => {
+        // Arrange
+        const socketPath = testPipeName()
+        const holder = await startHolder(context, socketPath, greeting)
+        const input = new PassThrough()
+        const deadlineMs = ending === 'deadline' ? SHORT_TAKEOVER_DEADLINE_MS : null
+        const newcomer = takeOverObserved(context, socketPath, deadlineMs, input)
+
+        const reason =
+          ending === 'deadline'
+            ? `the takeover did not finish within ${SHORT_TAKEOVER_DEADLINE_MS} ms`
+            : "the browser's native pipe ended"
+
+        const rejected = assert.rejects(newcomer.taking, { message: `Could not take ${socketPath} over: ${reason}` })
+        await newcomer.reached(greeting === null ? 'connecting' : 'requested')
+        await holder.accepted.next()
+
+        // Act
+        if (ending === 'pipe end') {
+          input.end()
+        }
+
+        await rejected
+        await holder.ends.next()
+
+        // Assert
+        assert.equal(newcomer.steps.includes('bound'), false)
+        assert.equal(holder.server.listening, true)
+
+        if (greeting !== null) {
+          assert.deepEqual(
+            [await holder.received.next(), await holder.received.next()],
+            [
+              { type: 'hello', role: 'takeover', protocolRevision: PROTOCOL_REVISION, componentVersion: HOST_VERSION },
+              { type: 'takeover' },
+            ]
+          )
+        }
+      })
+    }
+  }
+
+  it('should settle at once when its pipe ends while its connect waits for a free instance, and never bind', async (context) => {
+    // Arrange - a holder whose event loop stands still with every instance it keeps for new connections taken
+    const socketPath = testPipeName()
+    const { holder, prober, release } = await blockedHolder(context, NODE_RUNTIME, socketPath)
+    const input = new PassThrough()
+    const newcomer = takeOverObserved(context, socketPath, null, input)
+    await newcomer.reached('connecting')
+
+    // Act
+    input.end()
+    await assert.rejects(newcomer.taking, {
+      message: `Could not take ${socketPath} over: the browser's native pipe ended`,
+    })
+    release.release()
+    await holder.take('released')
+
+    // Assert - the connect that completed after the stop was closed on arrival, and the holder keeps the name
+    await holder.take('accepted', (event) => event.index === PENDING_INSTANCES)
+    await holder.take('closed', (event) => event.index === PENDING_INSTANCES)
+    prober.send({ op: 'connect', id: 'fresh', name: socketPath, isReading: true, isListeningOnCut: false })
+    assert.equal((await prober.take('connect', (event) => event.id === 'fresh')).outcome, 'connected')
+    assert.deepEqual(newcomer.steps, ['binding', 'in-use', 'connecting'])
+  })
+
+  for (const runtime of [NODE_RUNTIME, ELECTRON_RUNTIME]) {
+    it(`should let a host process on ${runtime.name} exit once its browser pipe ends while its connect waits for a free instance`, async (context) => {
+      // Arrange
+      const socketPath = testPipeName()
+      const { holder, release } = await blockedHolder(context, runtime, socketPath)
+      const newcomer = startRelayPeer(context, runtime, socketPath)
+      await newcomer.take('step', (event) => event.step === 'connecting')
+
+      // Act
+      const ended = performance.now()
+      newcomer.endInput()
+      const code = await newcomer.exited
+      const exitMs = performance.now() - ended
+
+      // Assert - it exited while the holder still stood still, well before libuv's wait for an instance ran out
+      context.diagnostic(`${runtime.name}: exited with ${code} ${exitMs} ms after its browser pipe ended`)
+      assert.notEqual(code, 0)
+      assert.ok(exitMs < BUSY_WAIT_MS, `${exitMs} ms`)
+      release.release()
+      await holder.take('released')
+    })
+  }
+
+  it('should bind once the holder process is killed while the host waits for its hello', async (context) => {
+    // Arrange - a holder in a process of its own that accepts and stays silent
+    const socketPath = testPipeName()
+    const holder = startPeer(context, NODE_RUNTIME)
+    holder.send({ op: 'listen', name: socketPath })
+    assert.equal((await holder.take('listen')).outcome, 'listening')
+    const newcomer = takeOverObserved(context, socketPath, null)
+    await holder.take('accepted')
+
+    // Act
+    await holder.kill()
+    const server = await newcomer.taking
+
+    // Assert
+    assert.deepEqual(newcomer.steps, ['binding', 'in-use', 'connecting', 'binding', 'bound'])
+    assert.equal(server.listening, true)
+  })
+
+  it('should let the next host bind at the first try once a host that took the pipe over was killed', async (context) => {
+    // Arrange - a host in a process of its own takes the pipe over, and the holder lets go
+    const socketPath = testPipeName()
+    const holder = await startRelayAt(context, socketPath)
+    const taker = startRelayPeer(context, NODE_RUNTIME, socketPath)
+    await taker.take('step', (event) => event.step === 'requested')
+
+    if (holder.server.listening) {
+      await once(holder.server, 'close')
+    }
+
+    await taker.kill()
+
+    // Act
+    const next = takeOverObserved(context, socketPath, null)
+    const server = await next.taking
+
+    // Assert
+    assert.deepEqual(next.steps, ['binding', 'bound'])
+    assert.equal(server.listening, true)
   })
 })

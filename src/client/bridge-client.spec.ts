@@ -15,6 +15,7 @@ import {
   listenOn,
   startTestRelay,
   temporaryDirectory,
+  testPipeName,
 } from '../host/testing.js'
 import { TIMER_MAX_DELAY_MS } from '../protocol/deadline-timer.js'
 import type { BridgeEvent } from '../protocol/events.js'
@@ -69,8 +70,12 @@ const openRelay = async (context: TestContext, socketPath: string): Promise<IExt
   return { input, next: frames.next, size: frames.size }
 }
 
+// Where a relay of the test's own listens: a socket in a folder of the test's own on macOS, a pipe name of its own on
+// Windows.
 const tempSocketPath = async (context: TestContext): Promise<string> =>
-  join(await temporaryDirectory(context, 'misha-client-'), 'bridge.sock')
+  process.platform === 'win32'
+    ? testPipeName()
+    : join(await temporaryDirectory(context, 'misha-client-'), 'bridge.sock')
 
 const createClient = (
   context: TestContext,

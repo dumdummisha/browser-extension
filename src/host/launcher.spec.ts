@@ -12,6 +12,8 @@ import { temporaryDirectory } from './testing.js'
 const CURRENT_EXTENSION_ID = 'nhedacaoeaehebjdjbppfhfcofmmijbn'
 // This package's built extension, beside the compiled spec.
 const BUILT_EXTENSION_DIR = fileURLToPath(new URL('../extension', import.meta.url))
+// The shell launcher is macOS's; Windows' batch launcher has cases of its own.
+const MACOS_SHELL = process.platform === 'win32' && "the shell launcher is macOS's"
 
 // A folder whose name needs quoting in a shell, with a stand-in runtime in it that prints the ELECTRON_RUN_AS_NODE it
 // was given and the script it was asked to run.
@@ -34,7 +36,7 @@ const runLauncher = async (dir: string, text: string): Promise<string> => {
 }
 
 describe('[host] Launcher - runtime', () => {
-  it('should run the host script with Electron as Node for a packaged app', async (context) => {
+  it('should run the host script with Electron as Node for a packaged app', { skip: MACOS_SHELL }, async (context) => {
     // Arrange
     const { dir, executable } = await standInRuntime(context)
 
@@ -48,19 +50,23 @@ describe('[host] Launcher - runtime', () => {
     assert.equal(ran, `1|${HOST_SCRIPT}\n`)
   })
 
-  it('should run the host script with the Node that ran the installer for a development checkout', async (context) => {
-    // Arrange
-    const { dir, executable } = await standInRuntime(context)
+  it(
+    'should run the host script with the Node that ran the installer for a development checkout',
+    { skip: MACOS_SHELL },
+    async (context) => {
+      // Arrange
+      const { dir, executable } = await standInRuntime(context)
 
-    // Act
-    const text = launcherText({ kind: 'node', executable })
-    const ran = await runLauncher(dir, text)
+      // Act
+      const text = launcherText({ kind: 'node', executable })
+      const ran = await runLauncher(dir, text)
 
-    // Assert
-    const quoted = executable.replaceAll("'", "'\\''")
-    assert.equal(text, `#!/bin/sh\nexec '${quoted}' '${HOST_SCRIPT}'\n`)
-    assert.equal(ran, `|${HOST_SCRIPT}\n`)
-  })
+      // Assert
+      const quoted = executable.replaceAll("'", "'\\''")
+      assert.equal(text, `#!/bin/sh\nexec '${quoted}' '${HOST_SCRIPT}'\n`)
+      assert.equal(ran, `|${HOST_SCRIPT}\n`)
+    }
+  )
 
   it('should refuse a runtime not named by an absolute path', () => {
     // Act + Assert

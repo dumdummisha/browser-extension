@@ -36,7 +36,11 @@ const scratch = async (context: TestContext): Promise<IScratch> => {
 const runInstaller = (home: string, args: readonly string[], cwd: string): SpawnSyncReturns<string> =>
   spawnSync(process.execPath, [INSTALLER, ...args], { cwd, env: { HOME: home }, encoding: 'utf8' })
 
-describe('[host] Installer - extension folder', () => {
+// The installer writes into the browsers' folders under ~/Library on macOS; on Windows it registers the manifest in the
+// registry, which the Windows cases cover.
+const MACOS_FOLDERS = process.platform === 'win32' && "it registers in the browsers' folders under ~/Library, on macOS"
+
+describe('[host] Installer - extension folder', { skip: MACOS_FOLDERS }, () => {
   it('should refuse to run without the extension folder, before it writes anything', async (context) => {
     // Arrange
     const { root, home } = await scratch(context)

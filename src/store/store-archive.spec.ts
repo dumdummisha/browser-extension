@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
@@ -18,6 +18,8 @@ const BUNDLED_DIRS = ['extension', 'store-archive']
 // What tsc writes for a source module: its JavaScript and, with declaration on, its types.
 const COMPILED_SUFFIX = /\.(?:d\.ts|js)$/u
 const JsonObjectSchema = z.record(z.string(), z.unknown())
+// The archive is packed and read with macOS's /usr/bin/zip and /usr/bin/unzip, and the store archive is made on macOS.
+const MACOS_ARCHIVE = process.platform === 'win32' && 'the store archive is packed with /usr/bin/zip, on macOS'
 const BuiltVersionSchema = z.object({ version: z.string(), background: z.object({ service_worker: z.string() }) })
 
 const readJson = (path: string): Record<string, unknown> =>
@@ -49,7 +51,7 @@ const archivedManifest = (archive: string): Record<string, unknown> =>
     JSON.parse(execFileSync('/usr/bin/unzip', ['-p', archive, 'manifest.json'], { encoding: 'utf8' }))
   )
 
-describe('[store] Store archive - content', () => {
+describe('[store] Store archive - content', { skip: MACOS_ARCHIVE }, () => {
   it('should hold only the manifest at its root and the scripts and icons it names', async (context) => {
     // Act
     const archive = await packedArchive(context)
@@ -161,7 +163,7 @@ describe('[store] Build output', () => {
   it('should hold no compiled module whose source is gone, so a deleted module neither ships nor runs as a spec', () => {
     // Act - pnpm test builds first, as every build does
     const orphans = readdirSync(DIST_DIR, { recursive: true, encoding: 'utf8' })
-      .filter((path) => !BUNDLED_DIRS.some((dir) => path === dir || path.startsWith(`${dir}/`)))
+      .filter((path) => !BUNDLED_DIRS.some((dir) => path === dir || path.startsWith(`${dir}${sep}`)))
       .filter((path) => COMPILED_SUFFIX.test(path))
       .filter((path) => !existsSync(join(SOURCE_DIR, path.replace(COMPILED_SUFFIX, '.ts'))))
 

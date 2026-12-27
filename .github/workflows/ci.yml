@@ -1,0 +1,78 @@
+# The gates a change passes before review: types, lint, format and the specs, on macOS, where the native host runs, and
+# on Windows, where the package builds for an application that installs it there.
+name: CI
+
+on:
+  push:
+    branches: [main, feat/windows-support-2]
+  pull_request:
+
+# The gates read the repository and nothing else: no write, no secret.
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      # Each action is pinned to a reviewed commit, its release named beside it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No later step pushes or fetches, so the token is not left in the checkout's git config.
+          persist-credentials: false
+
+      # The pnpm version package.json's packageManager pins.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # The Node version mise.toml names, the one development runs.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: mise.toml
+          cache: pnpm
+
+      # Builds dist/ through the prepare script.
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm test
+
+      # How the package is consumed: this commit as a git dependency of a scratch consumer, built there by prepare.
+      - name: Install this commit as a git dependency
+        run: >-
+          node scripts/check-git-install.js "${{ runner.temp }}/consumer"
+          ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ${{ github.event.pull_request.head.sha || github.sha }}
+
+  # The native host does not run on Windows, so this job lists its own steps: the install, the gates that start no host,
+  # the specs (each one that needs the host skips itself on Windows with its reason) and the install as a git
+  # dependency. The steps run in the runner's default shell, PowerShell, and pnpm runs package scripts through cmd.exe.
+  # Git Bash has POSIX tools on its PATH, so a script written for sh could pass under it and still fail on a machine
+  # without them.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: mise.toml
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm test
+
+      - name: Install this commit as a git dependency
+        run: >-
+          node scripts/check-git-install.js "${{ runner.temp }}/consumer"
+          ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ${{ github.event.pull_request.head.sha || github.sha }}

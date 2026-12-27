@@ -19,6 +19,12 @@ export const HOST_VERSION = '9.8.7'
 // relays here settles within milliseconds.
 export const TAKEOVER_DEADLINE_MS = 5000
 
+// What node:test's skip option takes for a spec that needs the native host, or a server on a socket path like the
+// host's: on Windows the reason, and false everywhere else. The host does not run on Windows yet: Node cannot listen
+// on a socket path there, the bridge folder cannot be made owner-only without a POSIX user, the installer is for macOS
+// and the launcher is a shell script.
+export const NO_HOST_ON_WINDOWS = process.platform === 'win32' && 'the native host does not run on Windows yet'
+
 export const EXTENSION_HELLO = {
   type: 'hello',
   role: 'extension',

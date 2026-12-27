@@ -6,7 +6,7 @@ import { describe, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { NATIVE_HOST_NAME } from '../protocol/messages.js'
 import { extensionId, HOST_SCRIPT, launcherText, nativeHostManifest, runtimeOf } from './launcher.js'
-import { temporaryDirectory } from './testing.js'
+import { NO_HOST_ON_WINDOWS, temporaryDirectory } from './testing.js'
 
 // The id Chrome derives from the public key in the extension's manifest, as the README states it.
 const CURRENT_EXTENSION_ID = 'nhedacaoeaehebjdjbppfhfcofmmijbn'
@@ -34,33 +34,41 @@ const runLauncher = async (dir: string, text: string): Promise<string> => {
 }
 
 describe('[host] Launcher - runtime', () => {
-  it('should run the host script with Electron as Node for a packaged app', async (context) => {
-    // Arrange
-    const { dir, executable } = await standInRuntime(context)
+  it(
+    'should run the host script with Electron as Node for a packaged app',
+    { skip: NO_HOST_ON_WINDOWS },
+    async (context) => {
+      // Arrange
+      const { dir, executable } = await standInRuntime(context)
 
-    // Act
-    const text = launcherText({ kind: 'electron', executable })
-    const ran = await runLauncher(dir, text)
+      // Act
+      const text = launcherText({ kind: 'electron', executable })
+      const ran = await runLauncher(dir, text)
 
-    // Assert
-    const quoted = executable.replaceAll("'", "'\\''")
-    assert.equal(text, `#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec '${quoted}' '${HOST_SCRIPT}'\n`)
-    assert.equal(ran, `1|${HOST_SCRIPT}\n`)
-  })
+      // Assert
+      const quoted = executable.replaceAll("'", "'\\''")
+      assert.equal(text, `#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec '${quoted}' '${HOST_SCRIPT}'\n`)
+      assert.equal(ran, `1|${HOST_SCRIPT}\n`)
+    }
+  )
 
-  it('should run the host script with the Node that ran the installer for a development checkout', async (context) => {
-    // Arrange
-    const { dir, executable } = await standInRuntime(context)
+  it(
+    'should run the host script with the Node that ran the installer for a development checkout',
+    { skip: NO_HOST_ON_WINDOWS },
+    async (context) => {
+      // Arrange
+      const { dir, executable } = await standInRuntime(context)
 
-    // Act
-    const text = launcherText({ kind: 'node', executable })
-    const ran = await runLauncher(dir, text)
+      // Act
+      const text = launcherText({ kind: 'node', executable })
+      const ran = await runLauncher(dir, text)
 
-    // Assert
-    const quoted = executable.replaceAll("'", "'\\''")
-    assert.equal(text, `#!/bin/sh\nexec '${quoted}' '${HOST_SCRIPT}'\n`)
-    assert.equal(ran, `|${HOST_SCRIPT}\n`)
-  })
+      // Assert
+      const quoted = executable.replaceAll("'", "'\\''")
+      assert.equal(text, `#!/bin/sh\nexec '${quoted}' '${HOST_SCRIPT}'\n`)
+      assert.equal(ran, `|${HOST_SCRIPT}\n`)
+    }
+  )
 
   it('should refuse a runtime not named by an absolute path', () => {
     // Act + Assert

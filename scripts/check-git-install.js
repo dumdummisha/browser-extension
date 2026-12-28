@@ -9,6 +9,12 @@ import { pathToFileURL } from 'node:url'
 // application installs. This script installs a pushed commit that way into a scratch consumer, then checks that the
 // build left every file the package's exports name and the unpacked extension's manifest, and that each entry point
 // loads. CI runs it for the commit it tests (.github/workflows/ci.yml).
+//
+// What that install runs (prepare and the scripts it starts) calls no package manager by name, which is why prepare
+// starts the build with node --run. The application's pnpm decides which pnpm runs the package's install: pnpm 12
+// fetches the version package.json's packageManager names for it, and on Windows a script of that install that calls
+// pnpm then stops with cmd.exe's "The system cannot find the path specified." (seen where the install was the
+// machine's first pnpm command). node is there wherever the build can run at all.
 const USAGE =
   'Usage: check-git-install.js <scratch folder> <owner>/<repository> <commit>, with a folder that does not exist ' +
   'yet, the GitHub repository and the full sha of a commit pushed to it'

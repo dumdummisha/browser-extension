@@ -15,6 +15,7 @@ import {
   removeRegistration,
   sameHome,
   systemProgram,
+  systemProgramUnder,
 } from './win32-registration.js'
 import { defaultValueOf, reg, scratchRegistryRoot } from './win32-testing.js'
 import { REGISTRY_ROOT } from './win32.js'
@@ -241,6 +242,27 @@ describe("[host] Windows registration - the account's home", { skip: WINDOWS_ONL
     // Assert
     assert.equal(REGISTRY_ROOT, 'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts')
   })
+})
+
+describe("[host] Windows registration - the system's programs", { skip: WINDOWS_ONLY }, () => {
+  for (const [root, program] of [
+    ['C:\\Windows', 'C:\\Windows\\System32\\reg.exe'],
+    ['\\\\server\\share\\Windows', '\\\\server\\share\\Windows\\System32\\reg.exe'],
+  ] as const) {
+    it(`should find a program in the System32 folder of the root ${root}`, () => {
+      // Act + Assert
+      assert.equal(systemProgramUnder(root, 'reg.exe'), program)
+    })
+  }
+
+  for (const root of ['Windows', '.\\Windows', 'C:Windows', '\\Windows']) {
+    it(`should refuse the root ${root}, which is read from wherever the process works`, () => {
+      // Act + Assert
+      assert.throws(() => systemProgramUnder(root, 'reg.exe'), {
+        message: `The environment's SystemRoot is ${root}, which is no full path, so reg.exe cannot be found`,
+      })
+    })
+  }
 })
 
 describe('[host] Windows registration - install', { skip: WINDOWS_ONLY }, () => {

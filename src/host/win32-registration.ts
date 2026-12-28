@@ -90,16 +90,28 @@ export const sameHome = (seen: string, profile: string): string => {
 // The home of the account this process runs as, for a registration. It only reads.
 export const accountHome = (): string => sameHome(homedir(), userInfo().homedir)
 
-// A program of Windows' own by its absolute path. It is found through the SystemRoot the environment names and never
-// through PATH, which could name a program of the same name anywhere.
-export const systemProgram = (name: string): string => {
-  const root = process.env.SystemRoot
+// A path Windows reads the same way from every folder and drive: it starts with a drive letter and that drive's root,
+// or with the two separators of a server and share.
+const FULL_PATH = /^(?:[A-Za-z]:[\\/]|[\\/]{2})/u
+
+// A program of Windows' own by its absolute path, under the system's root, which the environment names as SystemRoot.
+// It is never looked for through PATH, which could name a program of the same name anywhere. The root has to be a full
+// path for the same reason: a program named by any other path is looked for from the folder and drive the process
+// happens to work in, and whatever is found there would be run and its exit status read as the system's answer.
+export const systemProgramUnder = (root: string | undefined, name: string): string => {
   if (root === undefined || root === '') {
     throw new Error(`The environment names no SystemRoot, so ${name} cannot be found`)
   }
 
+  if (!FULL_PATH.test(root)) {
+    throw new Error(`The environment's SystemRoot is ${root}, which is no full path, so ${name} cannot be found`)
+  }
+
   return join(root, 'System32', name)
 }
+
+// That program under the root this process's environment names.
+export const systemProgram = (name: string): string => systemProgramUnder(process.env.SystemRoot, name)
 
 // What the installation that runs hostScript with the target's runtime registers in a place, for the target's
 // extension. It refuses what the installer refuses, and reads and writes nothing.

@@ -1259,7 +1259,11 @@ describe('[host] Relay - takeover handshake', { skip: NO_HOST_ON_WINDOWS }, () =
         socket.write(encodeLine(holderHello))
       })
 
-      await new Promise<void>((resolve) => holder.listen(socketPath, resolve))
+      await new Promise<void>((resolve, reject) => {
+        holder.once('error', reject)
+        holder.listen(socketPath, resolve)
+      })
+
       context.after(() => new Promise((resolve) => holder.close(resolve)))
 
       // Act + Assert

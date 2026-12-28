@@ -102,8 +102,8 @@ export const startTestRelay = async (
   return { server, input, frames }
 }
 
-// Listens on socketPath and hands each connection to onConnection. When the test ends, the server closes and every
-// connection still open is destroyed.
+// Listens on socketPath and hands each connection to onConnection, or rejects with the error of a bind that failed.
+// When the test ends, the server closes and every connection still open is destroyed.
 export const listenOn = async (
   context: TestContext,
   socketPath: string,
@@ -118,7 +118,10 @@ export const listenOn = async (
     onConnection(socket)
   })
 
-  await new Promise<void>((resolve) => server.listen(socketPath, resolve))
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(socketPath, resolve)
+  })
 
   context.after(async () => {
     const closed = new Promise((resolve) => server.close(resolve))

@@ -6,6 +6,7 @@ import { describe, it, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { COMPONENT_VERSION } from '../host/component-version.js'
 import {
+  atEnd,
   createQueue,
   drained,
   EXTENSION_HELLO,
@@ -85,7 +86,7 @@ const createClient = (
     onHandlerError: (event, error) => rejected.push({ event, error }),
   })
 
-  context.after(() => client.close())
+  atEnd(context, () => client.close())
 
   return { client, rejected }
 }

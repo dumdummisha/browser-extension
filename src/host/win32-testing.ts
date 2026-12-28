@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { encodeFrame, FRAME_HEADER_BYTES, HOST_MESSAGE_MAX_BYTES } from '../protocol/framing.js'
-import { createQueue, exitOf } from './testing.js'
+import { atEnd, createQueue, exitOf } from './testing.js'
 import { systemProgram } from './win32-registration.js'
 
 // Spec helpers of the Windows side: a stand-in for the way a Chromium browser starts a native messaging host, a
@@ -287,7 +287,7 @@ export const launchArea = async (context: TestContext, prefix: string): Promise<
   const launches: IOwnedLaunch[] = []
   const links: string[] = []
 
-  context.after(async () => {
+  atEnd(context, async () => {
     await Promise.all(launches.map(endLaunch))
     await Promise.all(links.map((link) => rmdir(link)))
     await rm(dir, { recursive: true, force: true })
@@ -341,13 +341,19 @@ export const reg = (...args: readonly string[]): number | null => {
 // messaging hosts. The key above it is made here, so that deleting it has one expected answer whatever the test wrote,
 // and is deleted with everything in it once the test ends, also when the test failed.
 //
-// A test's hooks run in the order they were registered, and one that throws keeps the later ones from running. So a
-// test asks for its key before it registers any other cleanup: the key is then deleted whatever the cleanup after it
-// does, such as the removal of a folder something still holds.
+// The deletion is registered before the key is made, so a key whose making failed part way is deleted as well. Such a
+// key may not be there at all, so the deletion's answer is asserted only for a key that was made.
 export const scratchRegistryRoot = (context: TestContext): string => {
   const scratch = `HKCU\\Software\\misha-browser-test\\${randomUUID()}`
+  const key = { isMade: false }
+
+  atEnd(context, () => {
+    const deleted = reg('delete', scratch, '/f')
+    assert.ok(deleted === 0 || !key.isMade, `reg.exe ended with ${deleted} for the delete of ${scratch}`)
+  })
+
   assert.equal(reg('add', scratch, '/f'), 0)
-  context.after(() => assert.equal(reg('delete', scratch, '/f'), 0))
+  key.isMade = true
 
   return `${scratch}\\NativeMessagingHosts`
 }

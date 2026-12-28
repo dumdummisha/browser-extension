@@ -10,7 +10,16 @@ import { createLineReader, encodeFrame, encodeLine, FRAME_HEADER_BYTES } from '.
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import { COMPONENT_VERSION } from './component-version.js'
 import { HOST_SCRIPT, launcherText, runtimeOf } from './launcher.js'
-import { createQueue, DEADLINE, drained, EXTENSION_HELLO, type IQueue, listenOn, WINDOWS_ONLY } from './testing.js'
+import {
+  atEnd,
+  createQueue,
+  DEADLINE,
+  drained,
+  EXTENSION_HELLO,
+  type IQueue,
+  listenOn,
+  WINDOWS_ONLY,
+} from './testing.js'
 import { registerHost, systemProgram } from './win32-registration.js'
 import {
   childrenOf,
@@ -58,8 +67,7 @@ interface IInstalledHost {
   readonly launcherPath: string
 }
 
-// The host as the installer registers it in a home of the test's own, under a registry key of the test's own. The
-// key comes first, so that its deletion is the first of the test's cleanup (win32-testing.ts scratchRegistryRoot).
+// The host as the installer registers it in a home of the test's own, under a registry key of the test's own.
 const installedHost = async (context: TestContext): Promise<IInstalledHost> => {
   const registryRoot = scratchRegistryRoot(context)
   const area = await launchArea(context, 'misha-launch-')
@@ -109,7 +117,7 @@ const connectedTo = async (address: string, launched: IBrowserLaunch): Promise<S
 const connectTo = async (context: TestContext, address: string, launched: IBrowserLaunch): Promise<IBridgeClient> => {
   const socket = await connectedTo(address, launched)
   const lines = createQueue<unknown>()
-  context.after(() => socket.destroy())
+  atEnd(context, () => socket.destroy())
   socket.on('error', () => undefined)
   socket.on('close', () => lines.put(CLOSED))
   socket.setEncoding('utf8')

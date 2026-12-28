@@ -5,7 +5,7 @@ import { describe, it, type TestContext } from 'node:test'
 import { createLineReader, encodeLine, HOST_MESSAGE_MAX_BYTES } from '../protocol/framing.js'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import { askHolderToLetGo, type HolderAnswer } from './takeover.js'
-import { createQueue, HOST_HELLO, HOST_VERSION, type IQueue, listenOn, temporaryAddress } from './testing.js'
+import { atEnd, createQueue, HOST_HELLO, HOST_VERSION, type IQueue, listenOn, temporaryAddress } from './testing.js'
 
 const TAKEOVER_HELLO = {
   type: 'hello',
@@ -48,7 +48,7 @@ const startExchange = async (context: TestContext): Promise<IExchange> => {
   })
 
   const asker = createConnection(address)
-  context.after(() => asker.destroy())
+  atEnd(context, () => asker.destroy())
   await once(asker, 'connect')
   const stop = new AbortController()
 

@@ -12,6 +12,7 @@ import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import { FILE_CHUNK_BYTES } from '../protocol/slack.js'
 import { HOST_SCRIPT, launcherText } from './launcher.js'
 import {
+  atEnd,
   closeOf,
   connectClient,
   createQueue,
@@ -263,7 +264,7 @@ describe('[host] macOS - takeover refusals', { skip: MACOS_ONLY }, () => {
       holder.listen(socketPath)
       await bound
 
-      context.after(() => new Promise((resolve) => holder.close(resolve)))
+      atEnd(context, () => new Promise((resolve) => holder.close(resolve)))
 
       // Act + Assert
       await assert.rejects(startRelayIn(socketPath), { message: new RegExp(`^Could not take ${socketPath} over`, 'u') })

@@ -6,6 +6,7 @@ import { describe, it, type TestContext } from 'node:test'
 import { createFrameReader, encodeLine, HOST_MESSAGE_MAX_BYTES } from '../protocol/framing.js'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import {
+  atEnd,
   closeOf,
   connectClient,
   createQueue,
@@ -120,7 +121,7 @@ const startProcess = (context: TestContext, script: string, args: readonly strin
 
   const exited = exitOf(child)
 
-  context.after(async () => {
+  atEnd(context, async () => {
     if (child.pid === undefined) {
       return
     }
@@ -169,7 +170,7 @@ const connectFailure = (address: string): Promise<NodeJS.ErrnoException> =>
 // A server that listens nowhere yet, as a starting relay hands one to the acquisition. It is closed when the test ends.
 const unboundServer = (context: TestContext): Server => {
   const server = createServer()
-  context.after(() => server.close())
+  atEnd(context, () => server.close())
 
   return server
 }

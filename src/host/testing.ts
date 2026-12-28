@@ -130,6 +130,47 @@ export const createQueue = <TItem>(): IQueue<TItem> => {
   }
 }
 
+// A test, as far as its end goes: it takes a hook to run once it has ended. The context node:test gives a test is one.
+interface IEndingTest {
+  readonly after: (hook: () => Promise<void>) => void
+}
+
+// What ends the things each test started, in the order the test registered them.
+const cleanups = new WeakMap<IEndingTest, (() => unknown)[]>()
+
+// Registers a step that ends something a test started, to run once the test has ended. Every step of a test runs, in
+// the order they were registered and whatever another step did, and the test then fails with everything that failed.
+// node:test would not do that with a hook per step: it stops at the first hook that throws, so one failed cleanup
+// would leave in place what the later ones end, such as a process, a pipe or a registry key. So a test has one hook,
+// which runs the steps itself.
+export const atEnd = (context: IEndingTest, step: () => unknown): void => {
+  const registered = cleanups.get(context)
+  if (registered !== undefined) {
+    registered.push(step)
+
+    return
+  }
+
+  const steps = [step]
+  cleanups.set(context, steps)
+
+  context.after(async () => {
+    const failures: unknown[] = []
+
+    for (const next of steps) {
+      try {
+        await next()
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+
+    if (failures.length > 0) {
+      throw new AggregateError(failures, 'Not every cleanup of the test succeeded')
+    }
+  })
+}
+
 // A relay listening on socketPath whose extension has not said hello yet; the host's hello to the extension is the
 // first of its frames, naming componentVersion. A relay still listening when the test ends sees its browser's pipe
 // end, and closes.
@@ -151,7 +192,7 @@ export const startTestRelay = async (
     takeoverDeadlineMs: TAKEOVER_DEADLINE_MS,
   })
 
-  context.after(async () => {
+  atEnd(context, async () => {
     if (server.listening) {
       const closed = once(server, 'close')
       input.end()
@@ -183,7 +224,7 @@ export const listenOn = async (
   server.listen(socketPath)
   await bound
 
-  context.after(async () => {
+  atEnd(context, async () => {
     const closed = new Promise((resolve) => server.close(resolve))
 
     for (const socket of open) {
@@ -239,7 +280,7 @@ export const drained = (): Promise<void> => new Promise((resolve) => setImmediat
 // A folder of the test's own in the system's temporary folder, removed with what it holds once the test ends.
 export const temporaryDirectory = async (context: TestContext, prefix: string): Promise<string> => {
   const dir = await mkdtemp(join(tmpdir(), prefix))
-  context.after(() => rm(dir, { recursive: true, force: true }))
+  atEnd(context, () => rm(dir, { recursive: true, force: true }))
 
   return dir
 }

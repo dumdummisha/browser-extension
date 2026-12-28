@@ -1,0 +1,275 @@
+import assert from 'node:assert/strict'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdtemp, rm, rmdir, symlink } from 'node:fs/promises'
+import { createServer, type Server, type Socket } from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import type { TestContext } from 'node:test'
+import { encodeFrame, FRAME_HEADER_BYTES, HOST_MESSAGE_MAX_BYTES } from '../protocol/framing.js'
+import { createQueue } from './testing.js'
+
+// Spec helpers of the Windows side: a stand-in for the way a Chromium browser starts a native messaging host, and a
+// folder its launches run in.
+//
+// Chromium starts a host whose manifest names a batch file through the command processor, with the origin and the
+// parent window as arguments and the host's standard streams redirected to two pipes it made:
+//
+//   %ComSpec% /d /s /c ""<launcher>" chrome-extension://<id>/ --parent-window=<n>" < <in pipe> > <out pipe>
+//
+// hidden, with the launcher's folder as the current directory. The stand-in runs that command line as it is. It
+// differs from the browser in three ways only a browser closes: its pipes are duplex and take many instances where
+// Chromium's are one-way with one, Node hides the child with CREATE_NO_WINDOW as well as SW_HIDE where Chromium uses
+// SW_HIDE alone, and it never starts a program directly, which Chromium does only for an .exe under a policy or flag.
+
+// How the command processor is set up when it runs the launcher. Chromium passes no switch for delayed expansion or
+// command extensions, so on a user's machine both are whatever the registry says; the switches stand for those
+// settings, which no spec may write.
+export type LaunchMode =
+  | 'as Chromium launches'
+  | 'with delayed expansion on'
+  | 'with delayed expansion off'
+  | 'with command extensions off'
+
+const MODE_SWITCHES: Readonly<Record<LaunchMode, readonly string[]>> = {
+  'as Chromium launches': [],
+  'with delayed expansion on': ['/v:on'],
+  'with delayed expansion off': ['/v:off'],
+  'with command extensions off': ['/e:off'],
+}
+
+export const LAUNCH_MODES: readonly LaunchMode[] = [
+  'as Chromium launches',
+  'with delayed expansion on',
+  'with delayed expansion off',
+  'with command extensions off',
+]
+
+// The origin Chromium names as the launcher's first argument: an extension's id is 32 letters from a to p.
+export const LAUNCH_ORIGIN = `chrome-extension://${'abcdefghijklmnop'.repeat(2)}/`
+export const LAUNCH_ARGUMENTS = `${LAUNCH_ORIGIN} --parent-window=0`
+
+// What the launched command wrote to its standard output.
+export interface ILaunchOutput {
+  // Every byte so far, in order.
+  readonly bytes: () => Buffer
+  // The next native messaging frame. It fails when the output holds something that is no frame, or ends first.
+  readonly frame: () => Promise<unknown>
+  // Resolves once the output closed: nothing more can come.
+  readonly ended: Promise<void>
+}
+
+export interface IBrowserLaunch {
+  readonly process: ChildProcess
+  // The command processor's exit code, once it ended.
+  readonly exited: Promise<number | null>
+  // The launched command's standard input: what is written here reaches the host.
+  readonly input: Socket
+  readonly output: ILaunchOutput
+  // What the command processor and what it started wrote to standard error so far.
+  readonly complaints: () => string
+}
+
+export interface ILaunchArea {
+  // A folder of the test's own, which holds what its launches need.
+  readonly dir: string
+  // Makes name in the folder another path to the folder target (a junction), and gives that path.
+  readonly link: (name: string, target: string) => Promise<string>
+  // Starts launcher as a browser would, with variables laid over the spec's own environment.
+  readonly launch: (launcher: string, mode: LaunchMode, variables?: NodeJS.ProcessEnv) => Promise<IBrowserLaunch>
+}
+
+// The pipes of a launch: their servers and the connections made to them.
+interface IOwnedPipes {
+  readonly servers: Server[]
+  readonly sockets: Set<Socket>
+}
+
+interface IOwnedLaunch extends IOwnedPipes {
+  readonly process: ChildProcess
+  readonly exited: Promise<number | null>
+}
+
+// The system's own program of that name, by its absolute path.
+export const systemProgram = (name: string): string => {
+  const root = process.env.SystemRoot
+  assert.ok(root !== undefined, 'The environment names no SystemRoot')
+
+  return join(root, 'System32', name)
+}
+
+// Reads the launched command's standard output as bytes and as frames.
+const readOutput = (socket: Socket): ILaunchOutput => {
+  const output: { buffer: Buffer; isEnded: boolean; wake: () => void } = {
+    buffer: Buffer.alloc(0),
+    isEnded: false,
+    wake: () => undefined,
+  }
+
+  let consumed = 0
+
+  const ended = new Promise<void>((resolve) => {
+    socket.once('close', () => {
+      output.isEnded = true
+      output.wake()
+      resolve()
+    })
+  })
+
+  socket.on('data', (chunk: Buffer) => {
+    output.buffer = Buffer.concat([output.buffer, chunk])
+    output.wake()
+  })
+
+  const frame = async (): Promise<unknown> => {
+    for (;;) {
+      const unread = output.buffer.subarray(consumed)
+      const length = unread.length >= FRAME_HEADER_BYTES ? unread.readUInt32LE(0) : 0
+      assert.ok(
+        length <= HOST_MESSAGE_MAX_BYTES,
+        `Standard output holds what is no frame: ${JSON.stringify(unread.toString('latin1'))}`
+      )
+
+      if (unread.length >= FRAME_HEADER_BYTES && unread.length >= FRAME_HEADER_BYTES + length) {
+        consumed += FRAME_HEADER_BYTES + length
+        const message: unknown = JSON.parse(unread.subarray(FRAME_HEADER_BYTES, FRAME_HEADER_BYTES + length).toString())
+
+        return message
+      }
+
+      assert.ok(
+        !output.isEnded,
+        `Standard output ended before a whole frame: ${JSON.stringify(unread.toString('latin1'))}`
+      )
+
+      await new Promise<void>((resolve) => {
+        output.wake = resolve
+      })
+    }
+  }
+
+  return { bytes: () => output.buffer, frame, ended }
+}
+
+// Listens at a pipe of the launch's own: its name, and the one connection the command processor makes to it.
+const pipeFor = async (owned: IOwnedPipes): Promise<{ readonly name: string; readonly end: Promise<Socket> }> => {
+  const name = `\\\\.\\pipe\\misha-browser-test-launch-${randomUUID()}`
+  const ends = createQueue<Socket>()
+
+  const server = createServer((socket) => {
+    owned.sockets.add(socket)
+    socket.on('error', () => undefined)
+    socket.on('close', () => owned.sockets.delete(socket))
+    ends.put(socket)
+  })
+
+  owned.servers.push(server)
+  const bound = once(server, 'listening')
+  server.listen(name)
+  await bound
+
+  return { name, end: ends.next() }
+}
+
+const launch = async (
+  launches: IOwnedLaunch[],
+  launcher: string,
+  mode: LaunchMode,
+  variables: NodeJS.ProcessEnv
+): Promise<IBrowserLaunch> => {
+  const comspec = process.env.ComSpec
+  assert.ok(comspec !== undefined, 'The environment names no ComSpec')
+  const owned: IOwnedPipes = { servers: [], sockets: new Set() }
+  const [input, output] = [await pipeFor(owned), await pipeFor(owned)]
+  // Whatever runs the specs, the launched command gets no ELECTRON_RUN_AS_NODE: a host that runs as Node by
+  // inheritance would show nothing of the launcher's own assignment.
+  const { ELECTRON_RUN_AS_NODE: _unset, ...inherited } = process.env
+
+  const child = spawn(
+    comspec,
+    [
+      '/d',
+      '/s',
+      ...MODE_SWITCHES[mode],
+      '/c',
+      `""${launcher}" ${LAUNCH_ARGUMENTS}"`,
+      '<',
+      input.name,
+      '>',
+      output.name,
+    ],
+    {
+      cwd: dirname(launcher),
+      env: { ...inherited, ...variables },
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+    }
+  )
+
+  const exited = new Promise<number | null>((resolve) => child.once('exit', resolve))
+  launches.push({ process: child, exited, ...owned })
+  const complaints = { text: '' }
+  child.stderr.setEncoding('utf8')
+
+  child.stderr.on('data', (chunk: string) => {
+    complaints.text = `${complaints.text}${chunk}`
+  })
+
+  // The command processor opens both pipes before it runs the launcher. One that ends first could not.
+  const failed = exited.then((code) => {
+    throw new Error(`The command processor ended with ${code} before it opened its pipes: ${complaints.text}`)
+  })
+
+  const [inputEnd, outputEnd] = await Promise.race([Promise.all([input.end, output.end]), failed])
+
+  return { process: child, exited, input: inputEnd, output: readOutput(outputEnd), complaints: () => complaints.text }
+}
+
+// Ends what a launch left running: the command processor with everything it started, then the launch's pipes.
+const endLaunch = async ({ process: child, exited, servers, sockets }: IOwnedLaunch): Promise<void> => {
+  if (child.exitCode === null && child.pid !== undefined) {
+    spawnSync(systemProgram('taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true })
+  }
+
+  await exited
+
+  for (const socket of sockets) {
+    socket.destroy()
+  }
+
+  await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))))
+}
+
+// A folder of the test's own and the launches that run in it. When the test ends, every launch is ended before the
+// folder is removed, since Windows removes no folder a running process has as its current directory, and the folder's
+// links are taken away one by one, so that nothing reaches through one into the folder it names.
+export const launchArea = async (context: TestContext, prefix: string): Promise<ILaunchArea> => {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  const launches: IOwnedLaunch[] = []
+  const links: string[] = []
+
+  context.after(async () => {
+    await Promise.all(launches.map(endLaunch))
+    await Promise.all(links.map((link) => rmdir(link)))
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  return {
+    dir,
+    link: async (name, target) => {
+      const link = join(dir, name)
+      await symlink(target, link, 'junction')
+      links.push(link)
+
+      return link
+    },
+    launch: (launcher, mode, variables = {}) => launch(launches, launcher, mode, variables),
+  }
+}
+
+// Writes one frame to the launched command's standard input.
+export const sendFrame = ({ input }: IBrowserLaunch, frame: unknown): void => {
+  input.write(encodeFrame(frame))
+}

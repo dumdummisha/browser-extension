@@ -68,16 +68,21 @@ const SILENT_HOLDER_PROCESS = `
     .listen(process.argv[1], () => process.stdout.write('listening\\n'))
 `
 
+// The status the asking host below exits with once its write returned, and on no other way out: Node exits with 0
+// when nothing is left to do, with 1 to 14 for failures of its own and with 128 and more after a signal
+// (https://nodejs.org/docs/latest-v24.x/api/process.html#exit-codes), so none of them is 64.
+const EXITED_AFTER_WRITE = 64
+
 // A host that asks the holder of the name to let go and then never binds, in a process of its own: it writes the
 // takeover lines once the holder greeted it and reports the write on standard output. With "exit" it dies as soon as
-// that write returned; otherwise it stays until it is killed.
+// that write returned, with the status above; otherwise it stays until it is killed.
 const ASKING_PROCESS = `
   const socket = require('node:net').createConnection(process.argv[1])
   socket.on('error', () => undefined)
   socket.once('data', () => {
     socket.write(process.argv[2])
     if (process.argv[3] === 'exit') {
-      process.exit(0)
+      process.exit(${EXITED_AFTER_WRITE})
     }
     process.stdout.write('written\\n')
   })
@@ -401,10 +406,12 @@ describe('[host] Windows - a host that asked and died', { skip: WINDOWS_ONLY }, 
     const asking = startProcess(context, ASKING_PROCESS, [address, TAKEOVER_LINES, 'exit'])
 
     // Act
-    await asking.exited
+    const status = await asking.exited
     const next = await startRelayAt(context, address)
 
-    // Assert - either way the name went to the next host: it bound a free name, or took it over from the holder
+    // Assert - the asking host died where the case says, after its write returned and not before it. Either way the
+    // name went to the next host: it bound a free name, or took it over from the holder
+    assert.equal(status, EXITED_AFTER_WRITE)
     assert.equal(next.server.listening, true)
     assert.equal(holder.server.listening, false)
     await roundTrip(next, await connectClient(next))
@@ -491,13 +498,16 @@ describe('[host] Windows - connects the name gives only at moments nothing can a
     const stopped = assert.rejects(starting, { message: `Could not take ${address} over: the spec stopped it` })
     await dialing.next()
 
-    // Act
+    // Act - the connect completes late, and the holder's greeting comes with it, which an exchange would answer with
+    // the takeover lines
     stop.abort(new Error('the spec stopped it'))
     await stopped
     dialed.emit('connect')
+    dialed.emit('data', encodeLine(HOST_HELLO))
     await drained()
 
-    // Assert
+    // Assert - nothing reads the connection, so nothing answered the greeting
+    assert.equal(dialed.listenerCount('data'), 0)
     assert.equal(written.count, 0)
     assert.equal(dialed.destroyed, true)
     assert.equal(server.listening, false)

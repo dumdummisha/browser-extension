@@ -40,6 +40,12 @@ Slack message content, which is remote data and never runs as script, can't trig
 
 On the Mac, the socket that carries commands sits in a folder only the user can open (see [The native host](native-host.md)), and when two browsers start their hosts at once, the hosts take the socket over one at a time.
 
+## The pipe on Windows
+
+On Windows the host listens on a named pipe, one per user, whose name is derived from the user's home folder (see [The native host](native-host.md#on-windows)). The pipe has the protection Windows gives a named pipe by default: full control for the account that created it, for administrators and for the system, and read access for everyone. Remote clients are not rejected. Nothing checks who connects to the pipe. Other accounts on the same computer are therefore not defended against.
+
+The host's two files sit in `.misha\browser-bridge` under the user's home, with the access the home gives them: unlike on the Mac, the installer does not check the folder's owner or change who may open it. The host's registration is a value under the user's own registry hive, and asks for no administrator rights.
+
 ## Out of scope
 
 Scripts already running in the Slack page are out of scope: Slack's own code, or another extension's script in the page's world. Such a script already holds the user's session and token and can send them anywhere itself.

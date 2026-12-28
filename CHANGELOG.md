@@ -4,6 +4,15 @@ Changes that matter to someone who runs or builds on Misha Browser. The format f
 
 ## Unreleased
 
+### Added
+
+- **The native host on Windows:** `pnpm run install-host` registers the host for Chrome on Windows too. It writes a batch launcher and the native messaging manifest into `.misha\browser-bridge` under your home and names the manifest in your account's registry key for Chrome's native messaging hosts. The host listens on one named pipe per user, and `SOCKET_PATH` of `misha-browser/client` is that pipe's name there. `pnpm run uninstall-host` removes a registration that is exactly the one the installer wrote. The pipe has Windows' default protection and nothing checks who connects, so other accounts on the same computer are not defended against. [The native host](docs/native-host.md) and the [security model](docs/security.md#the-pipe-on-windows) have the detail.
+
+### Changed
+
+- **How one host takes over from another:** the host that asks no longer ends its side of the connection after asking, a refusal no longer waits for its diagnostic to be sent, and the host that lets go closes the asking host's connection last. The protocol revision stays 4, and hosts of the earlier and the new order take over from each other.
+- **Installing the package from git:** `prepare` runs the build's own commands, so a git install builds on Windows as well.
+
 ## 0.3.0 - 2026-12-16
 
 ### Removed

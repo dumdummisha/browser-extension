@@ -41,11 +41,13 @@ interface IRelayOptions {
   readonly socketPath: string
   // The package version the host names in its hello (component-version.ts).
   readonly componentVersion: string
-  // How long a host taking the socket over waits for the holder's hello and for the holder to let go, in milliseconds;
-  // when it passes, this host gives up, releases the bridge lock and leaves the holder's socket in place. null sets no
-  // deadline, so only a refusal, an answer or the end of the browser's pipe ends the takeover. Its production value
-  // has to come from a measurement of host startup and takeover on the supported Macs, or from the owner: none exists
-  // yet, which is a release-readiness prerequisite (native-host.ts).
+  // How long a host taking the bridge's address over has for the whole of it, the holder's hello and the holder's
+  // letting go included, in milliseconds; when it passes, this host gives up and binds nothing. On macOS it then
+  // releases the bridge lock and leaves the holder's socket in place; on Windows the holder may already have been
+  // asked to let go, and the start's error says so. null sets no deadline, so only a refusal, an answer or the end of
+  // the browser's pipe ends the takeover. Its production value has to come from a measurement of host startup and
+  // takeover on the supported systems, or from the owner: none exists yet, which is a release-readiness prerequisite
+  // (native-host.ts).
   readonly takeoverDeadlineMs: number | null
 }
 

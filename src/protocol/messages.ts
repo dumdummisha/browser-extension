@@ -134,10 +134,12 @@ const AckSchema = z.strictObject({ type: z.literal('ack'), id: z.string() })
 const ListenSchema = z.strictObject({ type: z.literal('listen') })
 const ListenerSchema = z.strictObject({ type: z.literal('listener') })
 
-// The newest browser's host takes the socket over: it connects to the relay holding it, and once both hellos agreed (it
-// says hello as takeover), sends takeover, and that relay closes its server, which removes the socket's path, and then
-// every connection, after which the new host binds the path. The relay that let go stays up for its own browser until
-// its pipe ends, reaching no client. A takeover never waits for either relay's extension leg.
+// The newest browser's host takes the bridge's address over: it connects to the relay holding it, and once both hellos
+// agreed (it says hello as takeover), sends takeover, and that relay closes its server and then every connection, the
+// asking host's last, after which the new host binds the address. On macOS the address is a socket path, which the
+// closing server removes; on Windows it is a named pipe, which is free once the relay closed every end of it. The relay
+// that let go stays up for its own browser until its pipe ends, reaching no client. A takeover never waits for either
+// relay's extension leg.
 export const TakeoverSchema = z.strictObject({ type: z.literal('takeover') })
 
 // A client to the relay, one per line, once both hellos agreed and the extension leg is ready.

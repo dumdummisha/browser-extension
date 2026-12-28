@@ -585,4 +585,28 @@ describe('[host] Windows - stop', { skip: WINDOWS_ONLY }, () => {
     assert.equal(server.listening, false)
     assert.equal((await connectFailure(address)).code, 'ENOENT')
   })
+
+  it('should exit as stopped when stop fires in the turn of a bind its holder refuses, and take the error of that bind', async (context) => {
+    // Arrange - a name a holder keeps, so the bind fails inside the call and its error is already on its way
+    const address = await temporaryAddress(context)
+    const holder = await listenOn(context, address, {}, () => undefined)
+    const server = unboundServer(context)
+    const stop = new AbortController()
+
+    // Act
+    const starting = acquireName(
+      { server, address, componentVersion: HOST_VERSION, stop: stop.signal, pipe: { isOpen: true } },
+      createConnection
+    )
+
+    stop.abort(new Error('the spec stopped it'))
+
+    // Assert - the error comes after the stop and is emitted whatever the server's state: with no listener left for
+    // it, it would be thrown from here as an error nothing caught. Once it came, no listener of the start is left.
+    await assert.rejects(starting, { message: `Could not take ${address} over: the spec stopped it` })
+    await drained()
+    assert.equal(server.listenerCount('error'), 0)
+    assert.equal(server.listening, false)
+    assert.equal(holder.listening, true)
+  })
 })

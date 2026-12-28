@@ -1,0 +1,49 @@
+import type { Server } from 'node:net'
+import { darwinHost } from './darwin.js'
+import type { HostRuntime } from './registration.js'
+
+// The seam between the native host and the system it runs on. Everything above it (the relay, the wire protocol, the
+// client, the installer's entry) is one implementation for every system; what a system does its own way sits below it,
+// in that system's module. This is the only module under src/host and src/client that reads process.platform, and
+// importing it throws on no system, so the client loads wherever Node runs.
+
+// What taking the bridge's address needs from the relay that starts.
+export interface IAcquisition {
+  // The relay's server, which does not listen yet.
+  readonly server: Server
+  readonly address: string
+  // The package version this host names in its hello to the relay holding the address.
+  readonly componentVersion: string
+  // Ends the acquisition from outside: the browser's pipe ended or the takeover's deadline passed, as its reason says.
+  readonly stop: AbortSignal
+  // The browser's pipe, whose end the relay records here.
+  readonly pipe: { readonly isOpen: boolean }
+}
+
+// What the installer registers: the unpacked extension in extensionFolder, whose id is the one origin that may start
+// the host, and the runtime that runs the installer, which the launcher then runs the host with.
+export interface IInstallTarget {
+  readonly extensionFolder: string
+  readonly extensionId: string
+  readonly runtime: HostRuntime
+}
+
+export interface IHostPlatform {
+  // Binds the relay's server at the bridge's address, taking the address over from a relay that holds it. It resolves
+  // once the server listens, or without listening when the browser's pipe ended first, and rejects when the address
+  // could not be taken.
+  readonly acquire: (acquisition: IAcquisition) => Promise<void>
+  // The text of the launcher the browser runs to start the host with runtime.
+  readonly launcherText: (runtime: HostRuntime) => string
+  // Writes the launcher and registers the host with the browsers, reporting what it wrote on standard output.
+  readonly install: (target: IInstallTarget) => void
+}
+
+// The side of the system this process runs on.
+export const hostPlatform = (): IHostPlatform => {
+  if (process.platform !== 'darwin') {
+    throw new Error(`The native host runs on macOS, not ${process.platform}`)
+  }
+
+  return darwinHost
+}

@@ -70,7 +70,7 @@ describe('[host] Launcher - runtime', () => {
     }
   )
 
-  it('should refuse a runtime not named by an absolute path', () => {
+  it('should refuse a runtime not named by an absolute path', { skip: NO_HOST_ON_WINDOWS }, () => {
     // Act + Assert
     assert.throws(() => launcherText({ kind: 'node', executable: 'node' }), {
       message: "The native host's runtime must be named by an absolute path, not node",

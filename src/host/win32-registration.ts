@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { NATIVE_HOST_NAME } from '../protocol/messages.js'
@@ -145,14 +146,32 @@ const fileState = (path: string, text: string): 'same' | 'missing' | 'different'
 // Puts text at path. A file that already holds it is left alone, so a run that changes nothing writes no file.
 // Otherwise the text is written beside its place and renamed into it, so whoever reads the path finds a whole file,
 // the earlier or the new one.
+//
+// The file beside it has a name of this write's own and is created only if nothing is at that name. A name every
+// write shared would be opened for overwriting: whatever was there would lose its contents, a file elsewhere too if
+// the name was a hard link of it, and two installers running at once would write into one file and could rename it
+// into place half written. The file is closed before the rename. A write or rename that fails takes away the file
+// this write created and nothing else.
 const putFile = (path: string, text: string): void => {
   if (fileState(path, text) === 'same') {
     return
   }
 
-  const beside = `${path}.new`
-  writeFileSync(beside, text)
-  renameSync(beside, path)
+  const beside = `${path}.${randomUUID()}.new`
+  const created = openSync(beside, 'wx')
+
+  try {
+    try {
+      writeFileSync(created, text)
+    } finally {
+      closeSync(created)
+    }
+
+    renameSync(beside, path)
+  } catch (error) {
+    rmSync(beside, { force: true })
+    throw error
+  }
 }
 
 // Runs reg.exe for a purpose and gives its exit status. Its console text is not read: it is in the system's language

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
@@ -163,9 +163,9 @@ describe('[store] Store archive - manifest', () => {
 
 describe('[store] Build output', () => {
   it('should hold no compiled module whose source is gone, so a deleted module neither ships nor runs as a spec', () => {
-    // Act - pnpm test builds first, as every build does
+    // Act - pnpm test builds first, as every build does. The paths are relative to dist/, with the system's separator.
     const orphans = readdirSync(DIST_DIR, { recursive: true, encoding: 'utf8' })
-      .filter((path) => !BUNDLED_DIRS.some((dir) => path === dir || path.startsWith(`${dir}/`)))
+      .filter((path) => !BUNDLED_DIRS.some((dir) => path === dir || path.startsWith(`${dir}${sep}`)))
       .filter((path) => COMPILED_SUFFIX.test(path))
       .filter((path) => !existsSync(join(SOURCE_DIR, path.replace(COMPILED_SUFFIX, '.ts'))))
 

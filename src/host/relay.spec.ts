@@ -921,4 +921,39 @@ describe('[host] Relay - takeover handshake', { skip: NO_HOST_ON_WINDOWS }, () =
     assert.equal(relay.server.listening, true)
     await roundTrip(relay, await connectClient(relay))
   })
+
+  it('should cut the host that asked last when it lets go, after every other connection', async (context) => {
+    // Arrange - a client from before the asking host and one from after it, and the order the relay destroys them in
+    const relay = await startRelay(context)
+    const ends = serverEnds(relay)
+    const before = await connectClient(relay)
+    const asking = await openClient(relay)
+    await asking.inbox.next()
+    const after = await connectClient(relay)
+    const destroyed: string[] = []
+
+    for (const name of ['before', 'asking', 'after']) {
+      const end = await ends.next()
+      const destroy = end.destroy.bind(end)
+
+      end.destroy = (error?: Error) => {
+        if (!destroyed.includes(name)) {
+          destroyed.push(name)
+        }
+
+        return destroy(error)
+      }
+    }
+
+    const closed = Promise.all([before, asking, after].map(closeOf))
+
+    // Act
+    send(asking, { type: 'hello', role: 'takeover', protocolRevision: PROTOCOL_REVISION, componentVersion: '9.9.9' })
+    send(asking, { type: 'takeover' })
+    await closed
+
+    // Assert - the cut is the asking host's signal to bind, and by then the relay holds no other end of the address
+    assert.deepEqual(destroyed, ['before', 'after', 'asking'])
+    assert.equal(relay.server.listening, false)
+  })
 })

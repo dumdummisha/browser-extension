@@ -382,10 +382,15 @@ export const startNativeHostRelay = async ({
         TakeoverSchema.parse(raw)
         server.close()
 
-        for (const { socket } of clients) {
-          socket.destroy()
+        // The host that asked is cut last: the cut is its signal to bind, and by then this relay holds no other end of
+        // the address.
+        for (const other of clients) {
+          if (other !== client) {
+            other.socket.destroy()
+          }
         }
 
+        client.socket.destroy()
         return
       case 'client':
         if (isHello(raw)) {

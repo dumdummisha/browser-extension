@@ -51,9 +51,9 @@ A run that is refused for its home, for a path or for its `SystemRoot` writes no
 
 ## Removing the host on Windows
 
-`pnpm run uninstall-host` runs `node dist/host/uninstall.js dist/extension`. Run it on the runtime that ran the installer and give it the folder the installer was given: it removes a registration only when the launcher and the manifest are exactly the ones that installer writes. Those two files are all it checks. It does not read the registry value, so when both files match, the value is deleted whatever it holds, also when another program has changed it since the install.
+`pnpm run uninstall-host` runs `node dist/host/uninstall.js dist/extension`. Run it on the runtime that ran the installer and give it the folder the installer was given: it removes a registration only when the launcher and the manifest are exactly the ones that installer writes. Those two files are all it checks. It does not read the registry value, so when both files match, it attempts to delete the value whatever it holds, also when another program has changed it since the install.
 
-It then has `reg.exe` delete the registry value and deletes the manifest and the launcher itself, in that order. It leaves the registry key, the folder and everything else under `.misha`.
+It asks `reg.exe` to delete the registry value first, then deletes the manifest and the launcher itself, in that order. It leaves the registry key, the folder and everything else under `.misha`.
 
 It prints one line and exits 0:
 

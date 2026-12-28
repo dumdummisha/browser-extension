@@ -270,7 +270,7 @@ export const registerHost = (place: IRegistrationPlace, target: IInstallTarget, 
 // registry value and the manifest's path are the same for every installation, so what tells this one's registration
 // from another's is the launcher's bytes (its runtime and script) and the manifest's (its extension): unless both
 // files are exactly this installation's, nothing is removed. What the value holds is not read, so when both files
-// match it is deleted whatever another program may have written there since.
+// match its deletion is attempted whatever another program may have written there since.
 //
 // The value goes first and the launcher last, since the launcher is the evidence: a run interrupted before the
 // manifest went finds both files again and can repeat. reg.exe specifies status 1 as a failure, not as an absent

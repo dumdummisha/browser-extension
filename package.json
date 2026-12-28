@@ -38,7 +38,7 @@
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "test": "pnpm run build && node --test \"dist/**/*.spec.js\"",
-    "prepare": "node --run build"
+    "prepare": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && node scripts/build-extension.js"
   },
   "packageManager": "pnpm@11.11.0",
   "dependencies": {

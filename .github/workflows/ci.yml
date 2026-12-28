@@ -66,7 +66,8 @@ jobs:
       - run: pnpm test
 
   # How the package is consumed: an application installs a commit as a git dependency, and its package manager builds
-  # dist/ on the application's machine through the prepare script. Here that install is the first pnpm command on the
+  # dist/ on the application's machine through the prepare script, which calls neither a package manager by name nor a
+  # task runner (scripts/check-git-install.js says why). Here that install is the first pnpm command on the
   # runner, as on a machine that installs the package for the first time: no install of this repository and no gate
   # runs before it, and no step restores a store (pnpm/action-setup caches only when asked, and actions/setup-node gets
   # no cache input). An earlier pnpm command, or a store that already holds the built package, can let an install pass

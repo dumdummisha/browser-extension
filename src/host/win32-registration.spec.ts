@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
+import fs, { existsSync, statSync } from 'node:fs'
 import { chmod, link, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
@@ -122,6 +123,20 @@ const bystanders = async ({ dir, bridgeDir, launcherPath, manifestPath }: IScrat
 // What each of the bystanders holds now.
 const bystandersText = ({ elsewhere, besideLauncher, besideManifest }: IBystanders): Promise<string[]> =>
   Promise.all([elsewhere, besideLauncher, besideManifest].map((path) => readFile(path, 'utf8')))
+
+// Runs act while the functions of node:fs that the test replaced through its mock are the ones every module calls,
+// and puts the real ones back whatever act does. The module under test names those functions in its import, and such
+// a name follows a replacement only once the module's names are synced with it.
+const whileReplaced = (context: TestContext, act: () => void): void => {
+  syncBuiltinESMExports()
+
+  try {
+    act()
+  } finally {
+    context.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+}
 
 // A program to stand where reg.exe is and end with a status that is neither 0 nor 1, whatever it is asked: the
 // system's choice.exe, which takes none of reg.exe's arguments. The status is measured, not assumed.
@@ -386,6 +401,63 @@ describe('[host] Windows registration - install', { skip: WINDOWS_ONLY }, () => 
       'native-host.bat',
       'native-host.bat.new',
     ])
+  })
+
+  it('should report the rename that failed, and after it that its own file could not be taken away', async (context) => {
+    // Arrange - a rename and a removal that both fail, which no file or folder can be arranged to give
+    const { place, bridgeDir } = await scratchPlace(context)
+    const [refusedRename, refusedRemoval] = [new Error('the rename was refused'), new Error('the removal was refused')]
+
+    context.mock.method(fs, 'renameSync', () => {
+      throw refusedRename
+    })
+
+    const removal = context.mock.method(fs, 'rmSync', () => {
+      throw refusedRemoval
+    })
+
+    // Act + Assert - the first failure leads, and is the cause
+    whileReplaced(context, () => {
+      assert.throws(() => registerHost(place, TARGET, HOST_SCRIPT), {
+        message: 'the rename was refused. Cleaning up after that failed as well: the removal was refused',
+        cause: refusedRename,
+      })
+    })
+
+    // The one file there is the one the write created, and the removal was tried on it and on nothing else
+    const left = await readdir(bridgeDir)
+    assert.match(left.join(), /^native-host\.bat\.[0-9a-f-]{36}\.new$/u)
+
+    assert.deepEqual(
+      removal.mock.calls.map(({ arguments: [path] }) => path),
+      left.map((name) => join(bridgeDir, name))
+    )
+  })
+
+  it('should report the write that failed, and after it a close that failed too, and take its own file away', async (context) => {
+    // Arrange - a write that fails, and a close that fails once it closed the file
+    const { place, bridgeDir } = await scratchPlace(context)
+    const [refusedWrite, refusedClose] = [new Error('the write was refused'), new Error('the close was refused')]
+    const { closeSync } = fs
+
+    context.mock.method(fs, 'writeFileSync', () => {
+      throw refusedWrite
+    })
+
+    context.mock.method(fs, 'closeSync', (descriptor: number) => {
+      closeSync(descriptor)
+      throw refusedClose
+    })
+
+    // Act + Assert
+    whileReplaced(context, () => {
+      assert.throws(() => registerHost(place, TARGET, HOST_SCRIPT), {
+        message: 'the write was refused. Cleaning up after that failed as well: the close was refused',
+        cause: refusedWrite,
+      })
+    })
+
+    assert.deepEqual(await readdir(bridgeDir), [])
   })
 
   it('should have written both files before the registry value, which a reg.exe that cannot start leaves unwritten', async (context) => {

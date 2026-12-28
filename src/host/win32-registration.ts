@@ -163,6 +163,28 @@ const fileState = (path: string, text: string): 'same' | 'missing' | 'different'
   return bytes.equals(Buffer.from(text)) ? 'same' : 'different'
 }
 
+// Runs step. What it throws is added to failures and not passed on, so the steps after it still run.
+const attempt = (failures: Error[], step: () => void): void => {
+  try {
+    step()
+  } catch (error) {
+    failures.push(error instanceof Error ? error : new Error(String(error)))
+  }
+}
+
+// The error a failed write ends with, from its first failure and what failed after it. The first failure is why
+// nothing was put in place, so it is what the caller gets. Closing the file and taking it away are attempted after it
+// all the same, and what fails there is no reason of its own: it says a file may have stayed behind. It is added to
+// the first failure's message, since the installer ends on the error uncaught and a reader then has its message to go
+// by, and the first failure is the new error's cause.
+const failedWrite = (first: Error, later: readonly Error[]): Error =>
+  later.length === 0
+    ? first
+    : new Error(
+        `${first.message}. Cleaning up after that failed as well: ${later.map(({ message }) => message).join('; ')}`,
+        { cause: first }
+      )
+
 // Puts text at path. A file that already holds it is left alone, so a run that changes nothing writes no file.
 // Otherwise the text is written beside its place and renamed into it, so whoever reads the path finds a whole file,
 // the earlier or the new one.
@@ -170,8 +192,9 @@ const fileState = (path: string, text: string): 'same' | 'missing' | 'different'
 // The file beside it has a name of this write's own and is created only if nothing is at that name. A name every
 // write shared would be opened for overwriting: whatever was there would lose its contents, a file elsewhere too if
 // the name was a hard link of it, and two installers running at once would write into one file and could rename it
-// into place half written. The file is closed before the rename. A write or rename that fails takes away the file
-// this write created and nothing else.
+// into place half written. The file is closed whether or not the text went into it, and renamed only when both
+// succeeded. When the write, the close or the rename fails, the file this write created is taken away, and nothing
+// else; a failure of the close or of the removal never stands in for the one before it (failedWrite).
 const putFile = (path: string, text: string): void => {
   if (fileState(path, text) === 'same') {
     return
@@ -179,19 +202,23 @@ const putFile = (path: string, text: string): void => {
 
   const beside = `${path}.${randomUUID()}.new`
   const created = openSync(beside, 'wx')
+  const failures: Error[] = []
 
-  try {
-    try {
-      writeFileSync(created, text)
-    } finally {
-      closeSync(created)
-    }
+  attempt(failures, () => writeFileSync(created, text))
+  attempt(failures, () => closeSync(created))
 
-    renameSync(beside, path)
-  } catch (error) {
-    rmSync(beside, { force: true })
-    throw error
+  if (failures.length === 0) {
+    attempt(failures, () => renameSync(beside, path))
   }
+
+  const [first] = failures
+  if (first === undefined) {
+    return
+  }
+
+  attempt(failures, () => rmSync(beside, { force: true }))
+
+  throw failedWrite(first, failures.slice(1))
 }
 
 // Runs reg.exe for a purpose and gives its exit status. Its console text is not read: it is in the system's language

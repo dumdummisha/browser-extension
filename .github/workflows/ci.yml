@@ -1,5 +1,6 @@
 # The gates a change passes before review: types, lint, format and the specs, on macOS, where the native host runs, and
-# on Windows, where the package builds for an application that installs it there.
+# on Windows, where the package builds for an application that installs it there. Beside them, on a runner of its own
+# per system, the install of this commit as a git dependency, which is how the package is consumed.
 name: CI
 
 on:
@@ -38,17 +39,9 @@ jobs:
       - run: pnpm format:check
       - run: pnpm test
 
-      # How the package is consumed: this commit as a git dependency of a scratch consumer, built there by prepare.
-      - name: Install this commit as a git dependency
-        run: >-
-          node scripts/check-git-install.js "${{ runner.temp }}/consumer"
-          ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ${{ github.event.pull_request.head.sha || github.sha }}
-
-  # The native host does not run on Windows, so this job lists its own steps: the install, the gates that start no host,
-  # the specs (one that needs the host, or a tool Windows lacks, skips itself there with its reason) and the install as
-  # a git dependency. The steps run in the runner's default shell, PowerShell, and pnpm runs package scripts through
-  # cmd.exe.
+  # The native host does not run on Windows, so this job lists its own steps: the install, the gates that start no host
+  # and the specs (one that needs the host, or a tool Windows lacks, skips itself there with its reason). The steps run
+  # in the runner's default shell, PowerShell, and pnpm runs package scripts through cmd.exe.
   # Git Bash has POSIX tools on its PATH, so a script written for sh could pass under it and still fail on a machine
   # without them.
   windows:
@@ -72,6 +65,33 @@ jobs:
       - run: pnpm format:check
       - run: pnpm test
 
+  # How the package is consumed: an application installs a commit as a git dependency, and its package manager builds
+  # dist/ on the application's machine through the prepare script. Here that install is the first pnpm command on the
+  # runner, as on a machine that installs the package for the first time: no install of this repository and no gate
+  # runs before it, and no step restores a store (pnpm/action-setup caches only when asked, and actions/setup-node gets
+  # no cache input). An earlier pnpm command, or a store that already holds the built package, can let an install pass
+  # here that fails on such a machine. pnpm is set up as an application's own workflow sets it up, by pnpm/action-setup.
+  consumer:
+    strategy:
+      # Each system's result is evidence of its own, so one failing does not cancel the other.
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # The checkout gives the check its script and the two setup steps their versions; nothing in it is installed.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: mise.toml
+
+      # For a pull request, its head commit in its head repository: an application pins a commit of a branch, never
+      # the merge commit the other jobs check out.
       - name: Install this commit as a git dependency
         run: >-
           node scripts/check-git-install.js "${{ runner.temp }}/consumer"

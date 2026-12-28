@@ -1,7 +1,4 @@
-import { chmodSync, constants, lstatSync, rmSync } from 'node:fs'
-import { type FileHandle, open } from 'node:fs/promises'
-import { createConnection, createServer, type Server, type Socket } from 'node:net'
-import { dirname } from 'node:path'
+import { createServer, type Server, type Socket } from 'node:net'
 import type { Readable, Writable } from 'node:stream'
 import {
   createFrameReader,
@@ -29,14 +26,13 @@ import {
   ExtensionHelloSchema,
   type HostFrame,
   type HostHello,
-  HostHelloSchema,
   PROTOCOL_REVISION,
   type RelayControl,
   type RelayMessage,
-  type Takeover,
   TakeoverSchema,
 } from '../protocol/messages.js'
-import { ensurePrivateDir } from './paths.js'
+import { hostPlatform } from './platform.js'
+import { HOST_LINE_MAX_LENGTH } from './takeover.js'
 
 interface IRelayOptions {
   // The browser's end of the native messaging pipe: frames from the extension arrive on input, go out on output.
@@ -45,11 +41,13 @@ interface IRelayOptions {
   readonly socketPath: string
   // The package version the host names in its hello (component-version.ts).
   readonly componentVersion: string
-  // How long a host taking the socket over waits for the holder's hello and for the holder to let go, in milliseconds;
-  // when it passes, this host gives up, releases the bridge lock and leaves the holder's socket in place. null sets no
-  // deadline, so only a refusal, an answer or the end of the browser's pipe ends the takeover. Its production value
-  // has to come from a measurement of host startup and takeover on the supported Macs, or from the owner: none exists
-  // yet, which is a release-readiness prerequisite (native-host.ts).
+  // How long a host taking the bridge's address over has for the whole of it, the holder's hello and the holder's
+  // letting go included, in milliseconds; when it passes, this host gives up and binds nothing. On macOS it then
+  // releases the bridge lock and leaves the holder's socket in place; on Windows the holder may already have been
+  // asked to let go, and the start's error says so. null sets no deadline, so only a refusal, an answer or the end of
+  // the browser's pipe ends the takeover. Its production value has to come from a measurement of host startup and
+  // takeover on the supported systems, or from the owner: none exists yet, which is a release-readiness prerequisite
+  // (native-host.ts).
   readonly takeoverDeadlineMs: number | null
 }
 
@@ -173,61 +171,10 @@ interface IPendingRequest {
   readonly clientId: number
 }
 
-// The longest line a client may send, in characters, twice the largest frame the extension takes, since a request that
-// fits is about as long as its frame. A longer line closes the client's connection before it ends, so no client can
-// make the relay hold an endless line; whether a message fits the extension is checked on its frame.
-const CLIENT_LINE_MAX_LENGTH = 2 * HOST_MESSAGE_MAX_BYTES
-
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 const warn = (message: string): void => {
   process.stderr.write(`misha-browser host: ${message}\n`)
-}
-
-// macOS's open(2) flag that takes an exclusive flock(2) lock on the file as it opens it, waiting while another open
-// file holds one (sys/fcntl.h); Node names no constant for it. The kernel releases the lock when the file closes or its
-// process dies, so a host that crashed never leaves the bridge locked.
-const O_EXLOCK = 0x20
-// Each flag is its own bit, so their sum is the mask open(2) takes.
-const LOCK_OPEN_FLAGS = constants.O_RDWR + constants.O_CREAT + constants.O_NOFOLLOW + O_EXLOCK
-
-// How a takeover ends when stop fires: its deadline passed or the browser's pipe ended, as stop's reason says.
-const takeoverStopped = (socketPath: string, stop: AbortSignal): Error =>
-  new Error(`Could not take ${socketPath} over: ${errorMessage(stop.reason)}`)
-
-// Locks the bridge for this host, waiting while another host holds it, until the returned file closes. Hosts the
-// browsers start together clear and bind the socket path one at a time under it, so none acts on what it found at the
-// path while another changes it. The wait ends with stop. The open itself cannot be interrupted, so a lock it takes
-// after stop fired is closed at once and goes no further.
-const lockBridge = (socketPath: string, stop: AbortSignal): Promise<FileHandle> => {
-  if (process.platform !== 'darwin') {
-    throw new Error(`The bridge's lock takes macOS's O_EXLOCK, which ${process.platform} does not have`)
-  }
-
-  return new Promise((resolve, reject) => {
-    const onStop = (): void => reject(takeoverStopped(socketPath, stop))
-    stop.addEventListener('abort', onStop, { once: true })
-
-    open(`${socketPath}.lock`, LOCK_OPEN_FLAGS, 0o600).then(
-      (lock) => {
-        stop.removeEventListener('abort', onStop)
-
-        if (stop.aborted) {
-          void lock.close()
-        } else {
-          resolve(lock)
-        }
-      },
-      (error: unknown) => {
-        stop.removeEventListener('abort', onStop)
-        reject(error instanceof Error ? error : new Error(String(error)))
-      }
-    )
-
-    if (stop.aborted) {
-      onStop()
-    }
-  })
 }
 
 // The protocol fields of an end's hello.
@@ -235,139 +182,6 @@ const protocolOf = ({ componentVersion }: IHandshakeEnd): Pick<HostHello, 'proto
   protocolRevision: PROTOCOL_REVISION,
   componentVersion,
 })
-
-// Asks the relay holding the socket to let go, as a host taking it over (messages.ts takeover). The holder's hello must
-// agree before takeover goes out; a holder of another revision, or one whose hello does not read, is refused with the
-// diagnostic and keeps the socket, since the browser-restart recovery is what ends a host this one cannot talk to. A
-// holder that refuses this host's hello sends its diagnostic before it ends the connection. Either refusal closes the
-// connection at once, whether or not the holder ends its side. The holder's extension-leg state, which follows its
-// hello, says nothing about the takeover and is dropped. stop ends the exchange from outside (its deadline passed, or
-// the browser's pipe ended): the connection is destroyed and the takeover fails with stop's reason.
-const takeOver = (holder: Socket, socketPath: string, local: IHandshakeEnd, stop: AbortSignal): Promise<void> =>
-  new Promise((resolve, reject) => {
-    const state: {
-      isGreeted: boolean
-      refusal: BridgeIncompatible | null
-      isStopped: boolean
-      failure?: Error
-    } = { isGreeted: false, refusal: null, isStopped: false }
-
-    const onStop = (): void => {
-      state.isStopped = true
-      holder.destroy()
-    }
-
-    const readLines = createLineReader((raw) => {
-      if (state.isGreeted) {
-        const diagnostic = BridgeIncompatibleSchema.safeParse(raw)
-        if (diagnostic.success && diagnostic.data.leg === 'host-client') {
-          state.refusal = diagnostic.data
-          holder.destroy()
-        }
-
-        return
-      }
-
-      state.isGreeted = true
-
-      const reading = readHello(raw, HostHelloSchema, local, 'host-client')
-      if (reading.kind === 'incompatible') {
-        state.refusal = reading.diagnostic
-        holder.end(encodeLine(reading.diagnostic), () => holder.destroy())
-        return
-      }
-
-      const hello: ClientHello = { type: 'hello', role: 'takeover', ...protocolOf(local) }
-      holder.end(`${encodeLine(hello)}${encodeLine({ type: 'takeover' } satisfies Takeover)}`)
-    }, CLIENT_LINE_MAX_LENGTH)
-
-    holder.setEncoding('utf8')
-
-    holder.on('data', (chunk: string) => {
-      try {
-        readLines(chunk)
-      } catch (error) {
-        holder.destroy(error instanceof Error ? error : new Error(String(error)))
-      }
-    })
-
-    holder.on('error', (error) => {
-      state.failure = error
-    })
-
-    holder.once('close', () => {
-      stop.removeEventListener('abort', onStop)
-
-      if (state.refusal !== null) {
-        reject(new Error(`Could not take ${socketPath} over: ${incompatibilityMessage(state.refusal)}`))
-      } else if (state.isStopped) {
-        reject(takeoverStopped(socketPath, stop))
-      } else if (state.isGreeted) {
-        resolve()
-      } else {
-        reject(new Error(`The relay holding ${socketPath} closed before its hello`, { cause: state.failure }))
-      }
-    })
-
-    if (stop.aborted) {
-      onStop()
-    } else {
-      stop.addEventListener('abort', onStop, { once: true })
-    }
-  })
-
-// Clears the socket path for this host, which holds the bridge lock, so no other host binds the path meanwhile. A relay
-// listening there, another browser's host, is asked to let go (takeOver), and this host goes on only once that relay
-// closed the connection, which it does after closing its server. Node removes a server's path when the
-// server closes, so the path must be the other relay's to remove before this host binds it, never after. A socket
-// nothing listens on, left by a host that crashed, is removed while it is still the file that refused the connection;
-// anything else at the path is left alone.
-const clearSocketPath = async (socketPath: string, componentVersion: string, stop: AbortSignal): Promise<void> => {
-  const probed = lstatSync(socketPath, { throwIfNoEntry: false })
-  if (probed === undefined) {
-    return
-  }
-
-  // The connect ends with stop too: the connection is destroyed, so one that would complete later goes no further.
-  const holder = createConnection(socketPath)
-
-  const failure = await new Promise<NodeJS.ErrnoException | null>((resolve, reject) => {
-    const onStop = (): void => {
-      holder.destroy()
-      reject(takeoverStopped(socketPath, stop))
-    }
-
-    const settle = (outcome: NodeJS.ErrnoException | null): void => {
-      stop.removeEventListener('abort', onStop)
-      resolve(outcome)
-    }
-
-    holder.once('connect', () => settle(null))
-    holder.on('error', settle)
-    stop.addEventListener('abort', onStop, { once: true })
-
-    if (stop.aborted) {
-      onStop()
-    }
-  })
-
-  if (failure === null) {
-    await takeOver(holder, socketPath, { role: 'takeover', componentVersion }, stop)
-    return
-  }
-
-  if (failure.code === 'ENOENT') {
-    return
-  }
-
-  const refused = lstatSync(socketPath, { throwIfNoEntry: false })
-  const isProbedSocket = probed.isSocket() && refused?.dev === probed.dev && refused.ino === probed.ino
-  if (failure.code !== 'ECONNREFUSED' || !isProbedSocket) {
-    throw new Error(`${socketPath} holds no socket a relay can take over (${failure.message})`)
-  }
-
-  rmSync(socketPath)
-}
 
 // The browser starts one host per extension connection, and every client process connects to its socket. Each leg
 // opens with both hellos (protocol handshake.ts): the extension's native leg, and each client's socket leg, which the
@@ -570,10 +384,15 @@ export const startNativeHostRelay = async ({
         TakeoverSchema.parse(raw)
         server.close()
 
-        for (const { socket } of clients) {
-          socket.destroy()
+        // The host that asked is cut last: the cut is its signal to bind, and by then this relay holds no other end of
+        // the address.
+        for (const other of clients) {
+          if (other !== client) {
+            other.socket.destroy()
+          }
         }
 
+        client.socket.destroy()
         return
       case 'client':
         if (isHello(raw)) {
@@ -659,7 +478,7 @@ export const startNativeHostRelay = async ({
     const connection: IClientConnection = { socket: client, outbox: new ClientOutbox(client), leg: 'awaiting-hello' }
     clients.add(connection)
     client.setEncoding('utf8')
-    const readLines = createLineReader((raw) => receiveClientLine(connection, raw), CLIENT_LINE_MAX_LENGTH)
+    const readLines = createLineReader((raw) => receiveClientLine(connection, raw), HOST_LINE_MAX_LENGTH)
 
     // A client that breaks the protocol loses its connection; the browser's host and the other clients carry on.
     client.on('data', (chunk: string) => {
@@ -707,10 +526,16 @@ export const startNativeHostRelay = async ({
 
   toExtension(hello)
 
-  // The newest browser to start its host takes the socket over. Only this user may open the folder or the socket. One
-  // deadline and the pipe's end stop the whole takeover: the wait for the bridge lock, the connect to the holder and the
-  // exchange with it. A pipe that ended meanwhile leaves the socket to whoever holds it.
-  ensurePrivateDir(dirname(socketPath))
+  // The newest browser to start its host takes the socket over, as its system does it (platform.ts). The system's side
+  // first makes ready what the address needs, which waits on nobody. One deadline and the pipe's end then stop the
+  // whole takeover. The deadline starts once that is made ready, so it does not count the making.
+  const takeOver = hostPlatform().acquire({
+    server,
+    address: socketPath,
+    componentVersion,
+    stop: takeoverStop.signal,
+    pipe,
+  })
 
   const deadline =
     takeoverDeadlineMs === null
@@ -720,24 +545,7 @@ export const startNativeHostRelay = async ({
         }, takeoverDeadlineMs)
 
   try {
-    const lock = await lockBridge(socketPath, takeoverStop.signal)
-
-    try {
-      await clearSocketPath(socketPath, componentVersion, takeoverStop.signal)
-
-      if (!pipe.isOpen) {
-        return server
-      }
-
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(socketPath, resolve)
-      })
-
-      chmodSync(socketPath, 0o600)
-    } finally {
-      await lock.close()
-    }
+    await takeOver()
   } finally {
     clearTimeout(deadline)
   }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
@@ -34,6 +34,10 @@ const SOURCE_MANIFEST = readJson(fileURLToPath(new URL('src/extension/manifest.j
 // version the stored registration keeps naming the old file, and the extension is left with no background.
 const VERSION_RECORD = { protocolRevision: 4, serviceWorker: 'service-worker.js', extensionVersion: '0.3.0' }
 
+// What node:test's skip option takes for a spec that packs the archive: packStoreArchive runs /usr/bin/zip and the
+// specs read the archive back with /usr/bin/unzip, and Windows has neither.
+const NO_ZIP_ON_WINDOWS = process.platform === 'win32' && 'the store archive is packed with /usr/bin/zip'
+
 // The store archive of the build `pnpm test` made, in a folder of the test's own.
 const packedArchive = async (context: TestContext): Promise<string> => {
   const dir = await temporaryDirectory(context, 'misha-store-archive-')
@@ -49,7 +53,7 @@ const archivedManifest = (archive: string): Record<string, unknown> =>
     JSON.parse(execFileSync('/usr/bin/unzip', ['-p', archive, 'manifest.json'], { encoding: 'utf8' }))
   )
 
-describe('[store] Store archive - content', () => {
+describe('[store] Store archive - content', { skip: NO_ZIP_ON_WINDOWS }, () => {
   it('should hold only the manifest at its root and the scripts and icons it names', async (context) => {
     // Act
     const archive = await packedArchive(context)
@@ -159,9 +163,9 @@ describe('[store] Store archive - manifest', () => {
 
 describe('[store] Build output', () => {
   it('should hold no compiled module whose source is gone, so a deleted module neither ships nor runs as a spec', () => {
-    // Act - pnpm test builds first, as every build does
+    // Act - pnpm test builds first, as every build does. The paths are relative to dist/, with the system's separator.
     const orphans = readdirSync(DIST_DIR, { recursive: true, encoding: 'utf8' })
-      .filter((path) => !BUNDLED_DIRS.some((dir) => path === dir || path.startsWith(`${dir}/`)))
+      .filter((path) => !BUNDLED_DIRS.some((dir) => path === dir || path.startsWith(`${dir}${sep}`)))
       .filter((path) => COMPILED_SUFFIX.test(path))
       .filter((path) => !existsSync(join(SOURCE_DIR, path.replace(COMPILED_SUFFIX, '.ts'))))
 

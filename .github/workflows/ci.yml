@@ -1,0 +1,138 @@
+# The gates a change passes before review: types, lint, format and the specs, on macOS and on Windows, the two systems
+# the native host runs on. Beside them, on a runner of its own per system, the install of this commit as a git
+# dependency, which is how the package is consumed.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The gates read the repository and nothing else: no write, no secret.
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      # Each action is pinned to a reviewed commit, its release named beside it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No later step pushes or fetches, so the token is not left in the checkout's git config.
+          persist-credentials: false
+
+      # The pnpm version package.json's packageManager pins.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # The Node version mise.toml names, the one development runs.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: mise.toml
+          cache: pnpm
+
+      # Builds dist/ through the prepare script.
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm test
+
+  # The same gates on Windows (a spec of the macOS side of the host, or one that needs a tool Windows lacks, skips itself
+  # there with its reason), and then the host's and the client's specs once more on Electron run as Node. The steps run
+  # in the runner's default shell, PowerShell, and pnpm runs package scripts through cmd.exe.
+  # Git Bash has POSIX tools on its PATH, so a script written for sh could pass under it and still fail on a machine
+  # without them.
+  windows:
+    runs-on: windows-latest
+    env:
+      # The Electron an application that bundles the host ships today, which moves when that application's does, and
+      # the SHA-256 that release's SHASUMS256.txt gives for its Windows x64 archive.
+      ELECTRON_VERSION: 45.7.0
+      ELECTRON_SHA256: 911cf1d9f6f0af55971f53a3e316b5c22706eaba6c54095f976446932c3cfd82
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: mise.toml
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm test
+
+      # An application runs the host on its own Electron as Node, whose Node and libuv are not the ones above. Electron
+      # is fetched here and is no dependency of the package: an application's install of the package installs the
+      # package's development dependencies to build it, and would fetch Electron with them.
+      - name: Fetch Electron
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'electron.zip'
+          $release = "https://github.com/electron/electron/releases/download/v$env:ELECTRON_VERSION"
+          Invoke-WebRequest -Uri "$release/electron-v$env:ELECTRON_VERSION-win32-x64.zip" -OutFile $archive
+
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:ELECTRON_SHA256) {
+            throw "The Electron archive does not have the pinned SHA-256"
+          }
+
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'electron')
+
+      # dist/ is the build the step above tested.
+      - name: Run the host's and the client's specs on Electron as Node
+        run: >-
+          node scripts/test-on-electron.js "$env:RUNNER_TEMP\electron\electron.exe"
+          "dist/host/*.spec.js" "dist/client/*.spec.js"
+
+  # How the package is consumed: an application installs a commit as a git dependency, and its package manager builds
+  # dist/ on the application's machine through the prepare script, which calls neither a package manager by name nor a
+  # task runner (scripts/check-git-install.js says why). Here that install is the first install on the runner, as on a
+  # machine that installs the package for the first time: the setup action has run pnpm to set itself up and nothing
+  # more, no install of this repository and no gate runs before it, and no step restores a store (pnpm/action-setup
+  # caches only when asked, and actions/setup-node gets no cache input). An earlier install, or a store that already
+  # holds the built package, can let an install pass here that fails on such a machine.
+  consumer:
+    strategy:
+      # Each system's result is evidence of its own, so one failing does not cancel the other.
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: package
+    steps:
+      # Into a folder of its own, which leaves the workspace's root without a package.json: pnpm/action-setup reads
+      # packageManager there and refuses a version input that differs from it. The checkout gives the check its script
+      # and the Node step its version; nothing in it is installed.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: package
+
+      # The installing side's pnpm, set up as an application's own workflow sets it up. It is not the pnpm this
+      # repository works with (package.json's packageManager, pnpm 11): 12.29.0 is the version the application that
+      # bundles the host installs with, and it moves when that application's does. pnpm 12 prepares a git dependency
+      # its own way, so an install that passes under pnpm 11 says nothing about it.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.29.0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package/mise.toml
+
+      # For a pull request, its head commit in its head repository: an application pins a commit of a branch, never
+      # the merge commit the other jobs check out.
+      - name: Install this commit as a git dependency
+        run: >-
+          node scripts/check-git-install.js "${{ runner.temp }}/consumer"
+          ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ${{ github.event.pull_request.head.sha || github.sha }}

@@ -2,8 +2,10 @@ import { type SlackEvent, SlackEventSchema } from './slack.js'
 
 // Every event the extension captures, whatever its platform: what the pending queue stores, the forwarder sends, the
 // host relay passes to the listener and the client hands the app. Slack's event is the only one, so it is the schema
-// itself, and a stored Slack event reads exactly as the platform's own schema reads it.
-export const BridgeEventSchema = SlackEventSchema
+// itself, and a stored Slack event reads exactly as the platform's own schema reads it. Its type is named through
+// slack.ts: this module imports no zod, and tsc cannot name zod for the declaration file from here when the package is
+// built beneath a folder called node_modules, where a package manager may keep the store it builds a git dependency in.
+export const BridgeEventSchema: typeof SlackEventSchema = SlackEventSchema
 
 export type BridgeEvent = SlackEvent
 

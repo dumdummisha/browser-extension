@@ -118,10 +118,10 @@ export const listenOn = async (
     onConnection(socket)
   })
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(socketPath, resolve)
-  })
+  // once takes both of its listeners off when either event comes, so an error of the listening server is not swallowed.
+  const bound = once(server, 'listening')
+  server.listen(socketPath)
+  await bound
 
   context.after(async () => {
     const closed = new Promise((resolve) => server.close(resolve))

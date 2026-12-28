@@ -133,13 +133,19 @@ const startProcess = (context: TestContext, script: string, args: readonly strin
   return { process: child, exited }
 }
 
-// The next line, which must be expected. A process that ends first fails the wait instead of leaving it pending.
-const lineFrom = async (lines: IQueue<string>, { exited }: IChild, expected: string): Promise<void> => {
+// What a spec waits for from a process it started, for as long as the process runs. One that ends first, or could not
+// be started, fails the wait: what the spec waits for can then no longer come, and the wait alone would stay pending.
+const whileItRuns = <TResult>({ exited }: IChild, wait: Promise<TResult>, awaited: string): Promise<TResult> => {
   const ended = exited.then((code) => {
-    throw new Error(`The process ended with ${code} before it wrote "${expected}"`)
+    throw new Error(`The process ended with ${code} before ${awaited}`)
   })
 
-  assert.equal(await Promise.race([lines.next(), ended]), expected)
+  return Promise.race([wait, ended])
+}
+
+// The next line, which must be expected.
+const lineFrom = async (lines: IQueue<string>, child: IChild, expected: string): Promise<void> => {
+  assert.equal(await whileItRuns(child, lines.next(), `it wrote "${expected}"`), expected)
 }
 
 // A relay in a process of its own that listens at address, with the host's hello it sent the extension taken.
@@ -373,19 +379,23 @@ describe('[host] Windows - a host that asked and died', { skip: WINDOWS_ONLY }, 
     const ends = serverEnds(holder)
     const asking = startProcess(context, ASKING_PROCESS, [address, TAKEOVER_LINES])
     const received = { text: '' }
-    const end = await ends.next()
+    const end = await whileItRuns(asking, ends.next(), 'it connected to the holder')
 
     // A returned write says nothing of delivery, so the holder's own end says when it has both lines: its listener
     // runs after the relay's, which has then acted on them.
-    await new Promise<void>((resolve) => {
-      end.on('data', (chunk: Buffer | string) => {
-        received.text += String(chunk)
+    await whileItRuns(
+      asking,
+      new Promise<void>((resolve) => {
+        end.on('data', (chunk: Buffer | string) => {
+          received.text += String(chunk)
 
-        if (received.text === TAKEOVER_LINES) {
-          resolve()
-        }
-      })
-    })
+          if (received.text === TAKEOVER_LINES) {
+            resolve()
+          }
+        })
+      }),
+      'the holder had both of its lines'
+    )
 
     // Act
     asking.process.kill()

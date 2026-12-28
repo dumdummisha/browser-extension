@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto'
 import type { Server } from 'node:net'
+import { join } from 'node:path'
 import { darwinHost } from './darwin.js'
-import type { HostRuntime } from './registration.js'
+import { bridgeDirIn, type HostRuntime } from './registration.js'
 import { win32Host } from './win32.js'
 
 // The seam between the native host and the system it runs on. Everything above it (the relay, the wire protocol, the
@@ -38,6 +40,23 @@ export interface IHostPlatform {
   readonly launcherText: (runtime: HostRuntime) => string
   // Writes the launcher and registers the host with the browsers, reporting what it wrote on standard output.
   readonly install: (target: IInstallTarget) => void
+}
+
+// Where the native host's relay listens for a user whose home folder is home: the address Node's net module binds and
+// connects to. Whoever reaches the relay acts in the user's signed-in Slack, and the browser starts the host with
+// almost no environment, so the place is fixed per user. On macOS it is a socket in the folder of the host's files,
+// which only that user can open. On Windows Node's net module reaches no socket at a path, only a named pipe, so there
+// it is one fixed pipe per user, named after the socket path the same rule gives under that home: the prefix below,
+// followed by the lowercase hex SHA-256 digest of that path's UTF-8 bytes. The home is hashed as it is spelled, so
+// every process that computes the address has to be given the same spelling of it: a client built on the same rule
+// reaches the host only then.
+export const socketPathIn = (home: string): string => {
+  const socketPath = join(bridgeDirIn(home), 'bridge.sock')
+  if (process.platform !== 'win32') {
+    return socketPath
+  }
+
+  return `\\\\.\\pipe\\misha-browser-${createHash('sha256').update(socketPath).digest('hex')}`
 }
 
 // The side of the system this process runs on.

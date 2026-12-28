@@ -50,3 +50,7 @@ export const nativeHostManifest = (launcherPath: string, id: string): INativeHos
   type: 'stdio',
   allowed_origins: [`chrome-extension://${id}/`],
 })
+
+// The manifest as the installer writes it to a file: UTF-8, with no byte order mark.
+export const nativeHostManifestText = (launcherPath: string, id: string): string =>
+  `${JSON.stringify(nativeHostManifest(launcherPath, id), null, 2)}\n`

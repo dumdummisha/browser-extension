@@ -7,7 +7,13 @@ import { dirname, join } from 'node:path'
 import { incompatibilityMessage } from '../protocol/handshake.js'
 import { NATIVE_HOST_NAME } from '../protocol/messages.js'
 import type { IAcquisition, IHostPlatform, IInstallTarget } from './platform.js'
-import { absoluteExecutable, bridgeDirIn, HOST_SCRIPT, type HostRuntime, nativeHostManifest } from './registration.js'
+import {
+  absoluteExecutable,
+  bridgeDirIn,
+  HOST_SCRIPT,
+  type HostRuntime,
+  nativeHostManifestText,
+} from './registration.js'
 import { askHolderToLetGo, type HolderAnswer, takeoverStopped } from './takeover.js'
 
 // The macOS side of the native host (platform.ts): its socket in a folder only this user can open, since whoever
@@ -241,7 +247,7 @@ const registerHost = (id: string): void => {
     throw new Error(`Neither Chrome nor Brave keeps a profile here: ${BROWSER_PROFILE_ROOTS.join(', ')}`)
   }
 
-  const manifest = `${JSON.stringify(nativeHostManifest(LAUNCHER_PATH, id), null, 2)}\n`
+  const manifest = nativeHostManifestText(LAUNCHER_PATH, id)
 
   for (const root of roots) {
     const hostsDir = join(root, 'NativeMessagingHosts')

@@ -70,7 +70,7 @@ jobs:
   # runner, as on a machine that installs the package for the first time: no install of this repository and no gate
   # runs before it, and no step restores a store (pnpm/action-setup caches only when asked, and actions/setup-node gets
   # no cache input). An earlier pnpm command, or a store that already holds the built package, can let an install pass
-  # here that fails on such a machine. pnpm is set up as an application's own workflow sets it up, by pnpm/action-setup.
+  # here that fails on such a machine.
   consumer:
     strategy:
       # Each system's result is evidence of its own, so one failing does not cancel the other.
@@ -78,17 +78,29 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: package
     steps:
-      # The checkout gives the check its script and the two setup steps their versions; nothing in it is installed.
+      # Into a folder of its own, which leaves the workspace's root without a package.json: pnpm/action-setup reads
+      # packageManager there and refuses a version input that differs from it. The checkout gives the check its script
+      # and the Node step its version; nothing in it is installed.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          path: package
 
+      # The installing side's pnpm, set up as an application's own workflow sets it up. It is not the pnpm this
+      # repository works with (package.json's packageManager, pnpm 11): 12.29.0 is the version the application that
+      # bundles the host installs with, and it moves when that application's does. pnpm 12 prepares a git dependency
+      # its own way, so an install that passes under pnpm 11 says nothing about it.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.29.0
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version-file: mise.toml
+          node-version-file: package/mise.toml
 
       # For a pull request, its head commit in its head repository: an application pins a commit of a branch, never
       # the merge commit the other jobs check out.

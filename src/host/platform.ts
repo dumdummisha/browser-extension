@@ -23,8 +23,9 @@ export interface IAcquisition {
   readonly pipe: { readonly isOpen: boolean }
 }
 
-// What the installer registers: the unpacked extension in extensionFolder, whose id is the one origin that may start
-// the host, and the runtime that runs the installer, which the launcher then runs the host with.
+// What the installer registers, and what removal takes away again: the unpacked extension in extensionFolder, whose id
+// is the one origin that may start the host, and the runtime that runs the entry, which the launcher runs the host
+// with.
 export interface IInstallTarget {
   readonly extensionFolder: string
   readonly extensionId: string
@@ -40,6 +41,8 @@ export interface IHostPlatform {
   readonly launcherText: (runtime: HostRuntime) => string
   // Writes the launcher and registers the host with the browsers, reporting what it wrote on standard output.
   readonly install: (target: IInstallTarget) => void
+  // Takes away what install registered for the same target, reporting what it did in one line on standard output.
+  readonly remove: (target: IInstallTarget) => void
 }
 
 // Where the native host's relay listens for a user whose home folder is home: the address Node's net module binds and

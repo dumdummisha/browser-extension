@@ -2,16 +2,17 @@ import assert from 'node:assert/strict'
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm, rmdir, symlink } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, rmdir, symlink } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { encodeFrame, FRAME_HEADER_BYTES, HOST_MESSAGE_MAX_BYTES } from '../protocol/framing.js'
 import { createQueue } from './testing.js'
+import { systemProgram } from './win32-registration.js'
 
-// Spec helpers of the Windows side: a stand-in for the way a Chromium browser starts a native messaging host, and a
-// folder its launches run in.
+// Spec helpers of the Windows side: a stand-in for the way a Chromium browser starts a native messaging host, a
+// folder its launches run in, and a registry key of a test's own.
 //
 // Chromium starts a host whose manifest names a batch file through the command processor, with the origin and the
 // parent window as arguments and the host's standard streams redirected to two pipes it made:
@@ -69,6 +70,8 @@ export interface IBrowserLaunch {
   readonly output: ILaunchOutput
   // What the command processor and what it started wrote to standard error so far.
   readonly complaints: () => string
+  // Drops both pipes at once, without ending either: what the launched command sees when the browser goes away.
+  readonly disconnect: () => void
 }
 
 export interface ILaunchArea {
@@ -89,14 +92,6 @@ interface IOwnedPipes {
 interface IOwnedLaunch extends IOwnedPipes {
   readonly process: ChildProcess
   readonly exited: Promise<number | null>
-}
-
-// The system's own program of that name, by its absolute path.
-export const systemProgram = (name: string): string => {
-  const root = process.env.SystemRoot
-  assert.ok(root !== undefined, 'The environment names no SystemRoot')
-
-  return join(root, 'System32', name)
 }
 
 // Reads the launched command's standard output as bytes and as frames.
@@ -224,7 +219,17 @@ const launch = async (
 
   const [inputEnd, outputEnd] = await Promise.race([Promise.all([input.end, output.end]), failed])
 
-  return { process: child, exited, input: inputEnd, output: readOutput(outputEnd), complaints: () => complaints.text }
+  return {
+    process: child,
+    exited,
+    input: inputEnd,
+    output: readOutput(outputEnd),
+    complaints: () => complaints.text,
+    disconnect: () => {
+      inputEnd.destroy()
+      outputEnd.destroy()
+    },
+  }
 }
 
 // Ends what a launch left running: the command processor with everything it started, then the launch's pipes.
@@ -272,4 +277,96 @@ export const launchArea = async (context: TestContext, prefix: string): Promise<
 // Writes one frame to the launched command's standard input.
 export const sendFrame = ({ input }: IBrowserLaunch, frame: unknown): void => {
   input.write(encodeFrame(frame))
+}
+
+// The whole native messaging frames in bytes, each with its four length bytes, in the order they came.
+export const framesIn = (bytes: Buffer): Buffer[] => {
+  const frames: Buffer[] = []
+  let offset = 0
+
+  while (bytes.length - offset >= FRAME_HEADER_BYTES) {
+    const end = offset + FRAME_HEADER_BYTES + bytes.readUInt32LE(offset)
+    if (end > bytes.length) {
+      break
+    }
+
+    frames.push(bytes.subarray(offset, end))
+    offset = end
+  }
+
+  return frames
+}
+
+// Runs the system's reg.exe and gives its exit status.
+export const reg = (...args: readonly string[]): number | null => {
+  const run = spawnSync(systemProgram('reg.exe'), args, { windowsHide: true })
+  assert.equal(run.error, undefined)
+
+  return run.status
+}
+
+// A registry key of the test's own under the user's hive, to stand where a browser reads the registrations of native
+// messaging hosts. The key above it is deleted with everything in it once the test ends, also when the test failed.
+export const scratchRegistryRoot = (context: TestContext): string => {
+  const scratch = `HKCU\\Software\\misha-browser-test\\${randomUUID()}`
+  context.after(() => reg('delete', scratch, '/f'))
+
+  return `${scratch}\\NativeMessagingHosts`
+}
+
+// The default value of a registry key that exists, or undefined when the key has none. reg.exe writes its console
+// text in the console's code page, so the key is exported to a file in dir, which is UTF-16, and read from there.
+export const defaultValueOf = async (key: string, dir: string): Promise<string | undefined> => {
+  const file = join(dir, `${randomUUID()}.reg`)
+  assert.equal(reg('export', key, file, '/y'), 0)
+  // The export holds the key's own section first, then one for each key below it.
+  const [, own = ''] = (await readFile(file, 'utf16le')).split(/^\[/mu)
+  const data = /^@="(?<data>.*)"\r?$/mu.exec(own)?.groups?.data
+  if (data === undefined) {
+    return undefined
+  }
+
+  // The file escapes a backslash and a quote as JSON does.
+  const value: unknown = JSON.parse(`"${data}"`)
+  assert.ok(typeof value === 'string')
+
+  return value
+}
+
+// The processes whose parent is the process pid, as the system lists them now.
+export const childrenOf = (pid: number): { readonly pid: number; readonly name: string }[] => {
+  const run = spawnSync(
+    systemProgram(join('WindowsPowerShell', 'v1.0', 'powershell.exe')),
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${pid}' | ForEach-Object { $_.ProcessId.ToString() + ' ' + $_.Name }`,
+    ],
+    { encoding: 'utf8', windowsHide: true }
+  )
+
+  assert.equal(run.status, 0, run.stderr)
+
+  return run.stdout
+    .split(/\r?\n/u)
+    .filter((line) => line !== '')
+    .map((line) => {
+      const [id = '', ...name] = line.split(' ')
+      const child = Number(id)
+      assert.ok(Number.isInteger(child) && child > 0, `The system listed no process id in "${line}"`)
+
+      return { pid: child, name: name.join(' ') }
+    })
+}
+
+// Whether the process pid still runs.
+export const isRunning = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+
+    return true
+  } catch {
+    return false
+  }
 }

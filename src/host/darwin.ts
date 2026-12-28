@@ -274,4 +274,10 @@ const install = ({ extensionFolder, extensionId, runtime }: IInstallTarget): voi
   )
 }
 
-export const darwinHost: IHostPlatform = { acquire, launcherText, install }
+// Nothing on macOS calls a removal: an application that bundles the host takes away what the installer wrote there
+// itself, which it recognizes by the launcher's text and the manifest (launcher.ts).
+const remove = (): never => {
+  throw new Error('The native host has no removal on macOS')
+}
+
+export const darwinHost: IHostPlatform = { acquire, launcherText, install, remove }

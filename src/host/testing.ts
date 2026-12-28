@@ -31,9 +31,6 @@ export const SHORT_TAKEOVER_DEADLINE_MS = 100
 // false on its own. The seam says which side this process runs on (platform.ts is the one reader of process.platform).
 export const MACOS_ONLY = hostPlatform() !== darwinHost && 'this spec tests the macOS side of the host (darwin.ts)'
 export const WINDOWS_ONLY = hostPlatform() !== win32Host && 'this spec tests the Windows side of the host (win32.ts)'
-// For a spec that needs the launcher's text or the installer, which the Windows side does not have yet.
-export const NO_INSTALLER_ON_WINDOWS =
-  hostPlatform() === win32Host && "the host's installer does not run on Windows yet"
 
 export const EXTENSION_HELLO = {
   type: 'hello',

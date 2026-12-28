@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, rename, writeFile } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -10,7 +9,16 @@ import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import { COMPONENT_VERSION } from './component-version.js'
 import { HOST_SCRIPT, type HostRuntime, runtimeOf } from './launcher.js'
 import { WINDOWS_ONLY } from './testing.js'
-import { type ILaunchArea, LAUNCH_MODES, LAUNCH_ORIGIN, launchArea, sendFrame, systemProgram } from './win32-testing.js'
+import { systemProgram } from './win32-registration.js'
+import {
+  type ILaunchArea,
+  LAUNCH_MODES,
+  LAUNCH_ORIGIN,
+  launchArea,
+  reg,
+  scratchRegistryRoot,
+  sendFrame,
+} from './win32-testing.js'
 
 // What the Windows side of the host takes for granted about the system, measured where it runs: how the command
 // processor runs a launcher of the host's shape in each of its modes, what reg.exe answers, and how the account's home
@@ -253,21 +261,8 @@ describe('[host] Windows measurements - a launcher replaced while its host runs'
   })
 })
 
-// Runs reg.exe and gives its exit status.
-const reg = (...args: readonly string[]): number | null => {
-  const run = spawnSync(systemProgram('reg.exe'), args, { windowsHide: true })
-  assert.equal(run.error, undefined)
-
-  return run.status
-}
-
-// A registry key of the test's own under the user's hive, deleted with everything in it once the test ends.
-const scratchKey = (context: TestContext): string => {
-  const root = `HKCU\\Software\\misha-browser-test\\${randomUUID()}`
-  context.after(() => reg('delete', root, '/f'))
-
-  return `${root}\\NativeMessagingHosts\\misha.browser_bridge`
-}
+// The key a host of this name is registered under, below a registry key of the test's own.
+const scratchKey = (context: TestContext): string => `${scratchRegistryRoot(context)}\\misha.browser_bridge`
 
 describe('[host] Windows measurements - reg.exe', { skip: WINDOWS_ONLY }, () => {
   it('should exit 0 from a delete of the default value, and leave the key, its other value and its subkey', (context) => {

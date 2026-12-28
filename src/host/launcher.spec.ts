@@ -5,7 +5,7 @@ import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { NATIVE_HOST_NAME } from '../protocol/messages.js'
 import { extensionId, launcherText, nativeHostManifest, runtimeOf } from './launcher.js'
-import { NO_INSTALLER_ON_WINDOWS, temporaryDirectory } from './testing.js'
+import { temporaryDirectory } from './testing.js'
 
 // The id Chrome derives from the public key in the extension's manifest, as the README states it.
 const CURRENT_EXTENSION_ID = 'nhedacaoeaehebjdjbppfhfcofmmijbn'
@@ -13,7 +13,7 @@ const CURRENT_EXTENSION_ID = 'nhedacaoeaehebjdjbppfhfcofmmijbn'
 const BUILT_EXTENSION_DIR = fileURLToPath(new URL('../extension', import.meta.url))
 
 describe('[host] Launcher - runtime', () => {
-  it('should refuse a runtime not named by an absolute path', { skip: NO_INSTALLER_ON_WINDOWS }, () => {
+  it('should refuse a runtime not named by an absolute path', () => {
     // Act + Assert
     assert.throws(() => launcherText({ kind: 'node', executable: 'node' }), {
       message: "The native host's runtime must be named by an absolute path, not node",

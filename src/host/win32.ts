@@ -1,12 +1,26 @@
 import { createConnection, type Server, type Socket } from 'node:net'
 import { incompatibilityMessage } from '../protocol/handshake.js'
-import type { IAcquisition, IHostPlatform } from './platform.js'
+import type { IAcquisition, IHostPlatform, IInstallTarget } from './platform.js'
+import { HOST_SCRIPT } from './registration.js'
 import { askHolderToLetGo, type HolderAnswer, takeoverStopped } from './takeover.js'
+import {
+  accountHome,
+  type IRegistrationPlace,
+  launcherTextFor,
+  registerHost,
+  removeRegistration,
+  systemProgram,
+} from './win32-registration.js'
 
 // The Windows side of the native host (platform.ts). The bridge's address is one named pipe per user, and the name is
 // handed from host to host: a host tries to listen first, and a successful bind is the only decision of who owns the
 // name. Windows refuses the bind while the holder has any end of the name open, its listener or an accepted
-// connection, and grants it the moment the holder closed them all, so no file, lock or second name is needed.
+// connection, and grants it the moment the holder closed them all, so no file, lock or second name is needed. The
+// host's registration, its launcher and its removal are in win32-registration.ts; this module gives them the one
+// place the two entries work in.
+
+// The key under which Chrome reads the registrations of native messaging hosts for the user a process runs as.
+export const REGISTRY_ROOT = 'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts'
 
 // Connects to the host that holds the name. A spec supplies its own to show what the acquisition does with a connect
 // that fails or completes late, which a real name gives only at moments nothing can arrange.
@@ -168,12 +182,35 @@ export const acquireName = async (
   }
 }
 
-const notBuiltYet = (): never => {
-  throw new Error("The native host's installer does not run on Windows yet")
+// Where the two entries register the host and remove it: the account's own home, the key browsers read and the
+// system's reg.exe. Nothing a caller passes changes any of the three. The home comes first, so a process that sees
+// another home is refused before a file or the registry is read.
+const ownPlace = (): IRegistrationPlace => ({
+  home: accountHome(),
+  registryRoot: REGISTRY_ROOT,
+  registryProgram: systemProgram('reg.exe'),
+})
+
+// Unlike on macOS, nothing asks whether a browser is present: the registry value serves one installed later.
+const install = (target: IInstallTarget): void => {
+  const { launcherPath, manifestPath, registryKey } = registerHost(ownPlace(), target, HOST_SCRIPT)
+
+  process.stdout.write(
+    `  launcher ${launcherPath}\n  manifest ${manifestPath}\n  registry ${registryKey}\n` +
+      `\nLoad the extension once: open chrome://extensions (or brave://extensions), turn on Developer mode, click ` +
+      `"Load unpacked" and choose this folder:\n  ${target.extensionFolder}\n` +
+      `Load it from this folder and not from a copy, because a copy does not update. Its id must be ` +
+      `${target.extensionId}. Reload any Slack tab that was open.\n`
+  )
+}
+
+const remove = (target: IInstallTarget): void => {
+  process.stdout.write(`${removeRegistration(ownPlace(), target, HOST_SCRIPT)}\n`)
 }
 
 export const win32Host: IHostPlatform = {
   acquire: (acquisition) => acquireName(acquisition, createConnection),
-  launcherText: notBuiltYet,
-  install: notBuiltYet,
+  launcherText: (runtime) => launcherTextFor(runtime, HOST_SCRIPT),
+  install,
+  remove,
 }

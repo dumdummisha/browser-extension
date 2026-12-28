@@ -30,6 +30,7 @@
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && node scripts/build-extension.js",
     "store-archive": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc && node scripts/build-extension.js --store",
     "install-host": "node dist/host/install.js dist/extension",
+    "uninstall-host": "node dist/host/uninstall.js dist/extension",
     "review": "node dist/review/review.js",
     "disclosures": "tsc && node dist/disclosures/generate.js",
     "render-icons": "tsc && node scripts/render-icons.js",

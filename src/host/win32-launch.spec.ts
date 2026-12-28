@@ -58,14 +58,16 @@ interface IInstalledHost {
   readonly launcherPath: string
 }
 
-// The host as the installer registers it in a home of the test's own, under a registry key of the test's own.
+// The host as the installer registers it in a home of the test's own, under a registry key of the test's own. The
+// key comes first, so that its deletion is the first of the test's cleanup (win32-testing.ts scratchRegistryRoot).
 const installedHost = async (context: TestContext): Promise<IInstalledHost> => {
+  const registryRoot = scratchRegistryRoot(context)
   const area = await launchArea(context, 'misha-launch-')
   const home = join(area.dir, 'Zoë & (home)')
   await mkdir(home)
 
   const { launcherPath } = registerHost(
-    { home, registryRoot: scratchRegistryRoot(context), registryProgram: systemProgram('reg.exe') },
+    { home, registryRoot, registryProgram: systemProgram('reg.exe') },
     { extensionFolder: area.dir, extensionId: 'abcdefghijklmnop'.repeat(2), runtime: RUNTIME },
     HOST_SCRIPT
   )

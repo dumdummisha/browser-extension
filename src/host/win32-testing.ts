@@ -338,10 +338,16 @@ export const reg = (...args: readonly string[]): number | null => {
 }
 
 // A registry key of the test's own under the user's hive, to stand where a browser reads the registrations of native
-// messaging hosts. The key above it is deleted with everything in it once the test ends, also when the test failed.
+// messaging hosts. The key above it is made here, so that deleting it has one expected answer whatever the test wrote,
+// and is deleted with everything in it once the test ends, also when the test failed.
+//
+// A test's hooks run in the order they were registered, and one that throws keeps the later ones from running. So a
+// test asks for its key before it registers any other cleanup: the key is then deleted whatever the cleanup after it
+// does, such as the removal of a folder something still holds.
 export const scratchRegistryRoot = (context: TestContext): string => {
   const scratch = `HKCU\\Software\\misha-browser-test\\${randomUUID()}`
-  context.after(() => reg('delete', scratch, '/f'))
+  assert.equal(reg('add', scratch, '/f'), 0)
+  context.after(() => assert.equal(reg('delete', scratch, '/f'), 0))
 
   return `${scratch}\\NativeMessagingHosts`
 }

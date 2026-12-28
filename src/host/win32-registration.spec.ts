@@ -69,11 +69,12 @@ interface IScratchPlace {
 }
 
 // A place of the test's own: a home whose path has a space, a letter outside ASCII, an ampersand and a parenthesis,
-// and a registry key that is deleted once the test ends.
+// and a registry key that is deleted once the test ends. The key comes first, so that its deletion is the first of
+// the test's cleanup (win32-testing.ts scratchRegistryRoot).
 const scratchPlace = async (context: TestContext): Promise<IScratchPlace> => {
+  const registryRoot = scratchRegistryRoot(context)
   const dir = await temporaryDirectory(context, 'misha-registration-')
   const home = join(dir, 'Zo\u00eb & (home)')
-  const registryRoot = scratchRegistryRoot(context)
   const bridgeDir = join(home, '.misha', 'browser-bridge')
   await mkdir(home)
 

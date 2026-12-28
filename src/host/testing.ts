@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -257,6 +258,21 @@ export const scriptEnvironment = (variables: NodeJS.ProcessEnv = {}): NodeJS.Pro
   ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
   ...variables,
 })
+
+// How a process a spec started ended: its exit code, or null when a signal ended it. A process that could not be
+// started emits an error and never an exit, so the promise then rejects with that error, where a wait for the exit
+// alone would stay pending for good.
+export const exitOf = (child: ChildProcess): Promise<number | null> => {
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.once('exit', resolve)
+    child.once('error', reject)
+  })
+
+  // The error is for whoever waits. Until someone does, it must not count as a rejection nothing handled.
+  exited.catch(() => undefined)
+
+  return exited
+}
 
 export const send = ({ socket }: IClient, message: unknown): void => {
   socket.write(encodeLine(message))

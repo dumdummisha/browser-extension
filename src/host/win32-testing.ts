@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { encodeFrame, FRAME_HEADER_BYTES, HOST_MESSAGE_MAX_BYTES } from '../protocol/framing.js'
-import { createQueue } from './testing.js'
+import { createQueue, exitOf } from './testing.js'
 import { systemProgram } from './win32-registration.js'
 
 // Spec helpers of the Windows side: a stand-in for the way a Chromium browser starts a native messaging host, a
@@ -83,15 +83,13 @@ export interface ILaunchArea {
   readonly launch: (launcher: string, mode: LaunchMode, variables?: NodeJS.ProcessEnv) => Promise<IBrowserLaunch>
 }
 
-// The pipes of a launch: their servers and the connections made to them.
-interface IOwnedPipes {
+// What a launch holds until its test ends: its pipes, with their servers and the connections made to them, and the
+// command processor once it was started. Each is kept here from the moment it exists, so the end of the test finds it
+// whatever the launch did next.
+interface IOwnedLaunch {
   readonly servers: Server[]
   readonly sockets: Set<Socket>
-}
-
-interface IOwnedLaunch extends IOwnedPipes {
-  readonly process: ChildProcess
-  readonly exited: Promise<number | null>
+  command?: { readonly process: ChildProcess; readonly exited: Promise<number | null> }
 }
 
 // Reads the launched command's standard output as bytes and as frames.
@@ -148,7 +146,7 @@ const readOutput = (socket: Socket): ILaunchOutput => {
 }
 
 // Listens at a pipe of the launch's own: its name, and the one connection the command processor makes to it.
-const pipeFor = async (owned: IOwnedPipes): Promise<{ readonly name: string; readonly end: Promise<Socket> }> => {
+const pipeFor = async (owned: IOwnedLaunch): Promise<{ readonly name: string; readonly end: Promise<Socket> }> => {
   const name = `\\\\.\\pipe\\misha-browser-test-launch-${randomUUID()}`
   const ends = createQueue<Socket>()
 
@@ -175,7 +173,8 @@ const launch = async (
 ): Promise<IBrowserLaunch> => {
   const comspec = process.env.ComSpec
   assert.ok(comspec !== undefined, 'The environment names no ComSpec')
-  const owned: IOwnedPipes = { servers: [], sockets: new Set() }
+  const owned: IOwnedLaunch = { servers: [], sockets: new Set() }
+  launches.push(owned)
   const [input, output] = [await pipeFor(owned), await pipeFor(owned)]
   // Whatever runs the specs, the launched command gets no ELECTRON_RUN_AS_NODE: a host that runs as Node by
   // inheritance would show nothing of the launcher's own assignment.
@@ -203,8 +202,8 @@ const launch = async (
     }
   )
 
-  const exited = new Promise<number | null>((resolve) => child.once('exit', resolve))
-  launches.push({ process: child, exited, ...owned })
+  const exited = exitOf(child)
+  owned.command = { process: child, exited }
   const complaints = { text: '' }
   child.stderr.setEncoding('utf8')
 
@@ -212,7 +211,8 @@ const launch = async (
     complaints.text = `${complaints.text}${chunk}`
   })
 
-  // The command processor opens both pipes before it runs the launcher. One that ends first could not.
+  // The command processor opens both pipes before it runs the launcher. One that ended first could not, and one that
+  // could not be started never will: exited rejects with the error of that start.
   const failed = exited.then((code) => {
     throw new Error(`The command processor ended with ${code} before it opened its pipes: ${complaints.text}`)
   })
@@ -232,19 +232,51 @@ const launch = async (
   }
 }
 
-// Ends what a launch left running: the command processor with everything it started, then the launch's pipes.
-const endLaunch = async ({ process: child, exited, servers, sockets }: IOwnedLaunch): Promise<void> => {
-  if (child.exitCode === null && child.pid !== undefined) {
-    spawnSync(systemProgram('taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true })
+// Whether the process pid still runs.
+export const isRunning = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Kills a command processor with everything it started, unless it was never started or its end was already reported:
+// taskkill's exit status, or undefined when there was nothing to kill.
+const killTree = ({ pid, exitCode, signalCode }: ChildProcess): number | null | undefined => {
+  if (pid === undefined || exitCode !== null || signalCode !== null) {
+    return undefined
   }
 
-  await exited
+  return spawnSync(systemProgram('taskkill.exe'), ['/T', '/F', '/PID', String(pid)], { windowsHide: true }).status
+}
+
+// Ends what a launch left: the command processor with everything it started, and the launch's pipes. The pipes go
+// before anything is waited for, since a host that outlived the kill ends when its input does. The command
+// processor's exit is waited for only when it is sure to come: nothing had to be killed, the kill succeeded, or the
+// system no longer lists the process. A command processor that was never started has no exit, and one that still runs
+// after a kill that failed fails the test's end with what the kill answered, where a wait would stay pending for good.
+const endLaunch = async ({ servers, sockets, command }: IOwnedLaunch): Promise<void> => {
+  const killed = command === undefined ? undefined : killTree(command.process)
 
   for (const socket of sockets) {
     socket.destroy()
   }
 
   await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))))
+  const pid = command?.process.pid
+
+  if (command === undefined || pid === undefined) {
+    return
+  }
+
+  if (killed !== undefined && killed !== 0) {
+    assert.equal(isRunning(pid), false, `taskkill ended with ${killed}, and the command processor ${pid} still runs`)
+  }
+
+  await command.exited
 }
 
 // A folder of the test's own and the launches that run in it. When the test ends, every launch is ended before the
@@ -358,15 +390,4 @@ export const childrenOf = (pid: number): { readonly pid: number; readonly name: 
 
       return { pid: child, name: name.join(' ') }
     })
-}
-
-// Whether the process pid still runs.
-export const isRunning = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0)
-
-    return true
-  } catch {
-    return false
-  }
 }

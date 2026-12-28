@@ -12,6 +12,7 @@ import {
   DEADLINE,
   drained,
   EXTENSION_HELLO,
+  exitOf,
   fromExtension,
   holdAddress,
   HOST_HELLO,
@@ -104,16 +105,21 @@ const linesOf = (stream: Readable): IQueue<string> => {
 }
 
 // Starts script on the runtime the spec runs on. The test owns the process: when the test ends it is killed, if it
-// still runs, and waited for.
+// still runs, and waited for. A process that could not be started has no exit to wait for, and exited rejects with
+// the error of that start.
 const startProcess = (context: TestContext, script: string, args: readonly string[]): IChild => {
   const child = spawn(process.execPath, ['-e', script, ...args], {
     env: scriptEnvironment(),
     stdio: ['pipe', 'pipe', 'pipe'],
   })
 
-  const exited = new Promise<number | null>((resolve) => child.once('exit', resolve))
+  const exited = exitOf(child)
 
   context.after(async () => {
+    if (child.pid === undefined) {
+      return
+    }
+
     child.kill()
     await exited
   })

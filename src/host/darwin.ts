@@ -197,27 +197,32 @@ const clearSocketPath = async (socketPath: string, componentVersion: string, sto
   rmSync(socketPath)
 }
 
-// The newest browser to start its host takes the socket over. Only this user may open the folder or the socket. A pipe
-// that ended meanwhile leaves the socket to whoever holds it.
-const acquire = async ({ server, address, componentVersion, stop, pipe }: IAcquisition): Promise<void> => {
+// The newest browser to start its host takes the socket over. Only this user may open the folder or the socket. The
+// folder is made so in the call itself, before the takeover it returns starts: checking the folder waits on no other
+// host, so the relay's deadline, which starts between the two, does not count it (platform.ts). A pipe that ended
+// meanwhile leaves the socket to whoever holds it.
+const acquire = ({ server, address, componentVersion, stop, pipe }: IAcquisition): (() => Promise<void>) => {
   ensurePrivateDir(dirname(address))
-  const lock = await lockBridge(address, stop)
 
-  try {
-    await clearSocketPath(address, componentVersion, stop)
+  return async () => {
+    const lock = await lockBridge(address, stop)
 
-    if (!pipe.isOpen) {
-      return
+    try {
+      await clearSocketPath(address, componentVersion, stop)
+
+      if (!pipe.isOpen) {
+        return
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(address, resolve)
+      })
+
+      chmodSync(address, 0o600)
+    } finally {
+      await lock.close()
     }
-
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(address, resolve)
-    })
-
-    chmodSync(address, 0o600)
-  } finally {
-    await lock.close()
   }
 }
 

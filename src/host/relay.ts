@@ -526,8 +526,17 @@ export const startNativeHostRelay = async ({
 
   toExtension(hello)
 
-  // The newest browser to start its host takes the socket over, as its system does it (platform.ts). One deadline and
-  // the pipe's end stop the whole takeover.
+  // The newest browser to start its host takes the socket over, as its system does it (platform.ts). The system's side
+  // first makes ready what the address needs, which waits on nobody. One deadline and the pipe's end then stop the
+  // whole takeover. The deadline starts once that is made ready, so it does not count the making.
+  const takeOver = hostPlatform().acquire({
+    server,
+    address: socketPath,
+    componentVersion,
+    stop: takeoverStop.signal,
+    pipe,
+  })
+
   const deadline =
     takeoverDeadlineMs === null
       ? undefined
@@ -536,7 +545,7 @@ export const startNativeHostRelay = async ({
         }, takeoverDeadlineMs)
 
   try {
-    await hostPlatform().acquire({ server, address: socketPath, componentVersion, stop: takeoverStop.signal, pipe })
+    await takeOver()
   } finally {
     clearTimeout(deadline)
   }

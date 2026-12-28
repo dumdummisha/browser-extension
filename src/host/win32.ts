@@ -216,7 +216,8 @@ const remove = (target: IInstallTarget): void => {
 }
 
 export const win32Host: IHostPlatform = {
-  acquire: (acquisition) => acquireName(acquisition, createConnection),
+  // A pipe's name needs nothing made ready, so the call only gives the takeover.
+  acquire: (acquisition) => () => acquireName(acquisition, createConnection),
   launcherText: (runtime) => launcherTextFor(runtime, HOST_SCRIPT),
   install,
   remove,

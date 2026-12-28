@@ -33,10 +33,13 @@ export interface IInstallTarget {
 }
 
 export interface IHostPlatform {
-  // Binds the relay's server at the bridge's address, taking the address over from a relay that holds it. It resolves
-  // once the server listens, or without listening when the browser's pipe ended first, and rejects when the address
-  // could not be taken.
-  readonly acquire: (acquisition: IAcquisition) => Promise<void>
+  // Takes the bridge's address for the relay's server, in two steps. The call makes ready what the address needs on
+  // this system and waits on nobody for it: on macOS the socket's folder, on Windows nothing. The function it returns
+  // binds the server at the address, taking the address over from a relay that holds it: it resolves once the server
+  // listens, or without listening when the browser's pipe ended first, and rejects when the address could not be
+  // taken. The relay starts the takeover's deadline between the two, so the deadline counts what waits on another
+  // host and not what this host makes ready by itself.
+  readonly acquire: (acquisition: IAcquisition) => () => Promise<void>
   // The text of the launcher the browser runs to start the host with runtime.
   readonly launcherText: (runtime: HostRuntime) => string
   // Writes the launcher and registers the host with the browsers, reporting what it wrote on standard output.

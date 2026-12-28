@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { constants } from 'node:fs'
+import { constants, statSync } from 'node:fs'
 import { chmod, lstat, mkdir, open, stat, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
@@ -29,7 +29,9 @@ import {
   SHORT_TAKEOVER_DEADLINE_MS,
   startRelayAt,
   startRelayIn,
+  startTestRelay,
   stopReading,
+  TAKEOVER_DEADLINE_MS,
   takeOverWith,
   temporaryDirectory,
 } from './testing.js'
@@ -286,6 +288,29 @@ const startHolder = async (context: TestContext, socketPath: string, greeting: u
 }
 
 describe('[host] macOS - takeover bounds', { skip: MACOS_ONLY }, () => {
+  it("should start the takeover's deadline once the bridge folder is made owner-only, so that making it does not count", async (context) => {
+    // Arrange - a bridge folder others may open, and a watch on the timer the deadline is armed with
+    const bridgeDir = join(await tempDir(context), 'bridge')
+    await mkdir(bridgeDir)
+    await chmod(bridgeDir, 0o777)
+    const arm = globalThis.setTimeout
+    const modesWhenArmed: string[] = []
+
+    context.mock.method(globalThis, 'setTimeout', (...args: Parameters<typeof setTimeout>) => {
+      if (args[1] === TAKEOVER_DEADLINE_MS) {
+        modesWhenArmed.push(statSync(bridgeDir).mode.toString(8).slice(-3))
+      }
+
+      return arm(...args)
+    })
+
+    // Act
+    await startTestRelay(context, join(bridgeDir, 'bridge.sock'))
+
+    // Assert - armed once, after the last step of making the folder, which sets its mode
+    assert.deepEqual(modesWhenArmed, ['700'])
+  })
+
   it('should give up on a silent holder at its deadline, leave its socket in place and release the bridge lock', async (context) => {
     // Arrange
     const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')

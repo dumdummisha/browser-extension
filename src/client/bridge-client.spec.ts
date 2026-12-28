@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import type { Socket } from 'node:net'
-import { join } from 'node:path'
 import { PassThrough, type Readable } from 'node:stream'
 import { buffer } from 'node:stream/consumers'
 import { describe, it, type TestContext } from 'node:test'
@@ -15,7 +14,7 @@ import {
   listenOn,
   NO_HOST_ON_WINDOWS,
   startTestRelay,
-  temporaryDirectory,
+  temporaryAddress,
 } from '../host/testing.js'
 import { TIMER_MAX_DELAY_MS } from '../protocol/deadline-timer.js'
 import type { BridgeEvent } from '../protocol/events.js'
@@ -70,9 +69,6 @@ const openRelay = async (context: TestContext, socketPath: string): Promise<IExt
   return { input, next: frames.next, size: frames.size }
 }
 
-const tempSocketPath = async (context: TestContext): Promise<string> =>
-  join(await temporaryDirectory(context, 'misha-client-'), 'bridge.sock')
-
 const createClient = (
   context: TestContext,
   socketPath: string,
@@ -96,7 +92,7 @@ const createClient = (
 const startClient = async (
   context: TestContext
 ): Promise<{ client: BridgeClient; extension: IExtensionEnd; rejected: IRejectedEvent[] }> => {
-  const socketPath = await tempSocketPath(context)
+  const socketPath = await temporaryAddress(context)
   const extension = await openRelay(context, socketPath)
   fromExtension(extension, EXTENSION_HELLO)
 
@@ -107,7 +103,7 @@ describe('[client] Bridge client - configuration', { skip: NO_HOST_ON_WINDOWS },
   for (const requestTimeoutMs of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     it(`should refuse a request timeout of ${requestTimeoutMs}, before any connection or timer`, async (context) => {
       // Arrange
-      const socketPath = await tempSocketPath(context)
+      const socketPath = await temporaryAddress(context)
       const connections = { count: 0 }
 
       await listenOn(context, socketPath, {}, () => {
@@ -340,7 +336,7 @@ describe('[client] Bridge client - abandoned calls', { skip: NO_HOST_ON_WINDOWS 
 
   it('should cancel a call at the extension when its timeout passes, naming the configured timeout', async (context) => {
     // Arrange - a relay whose extension said hello, and a client with a short timeout of its own
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
     const extension = await openRelay(context, socketPath)
     fromExtension(extension, EXTENSION_HELLO)
     const timeoutMs = 200
@@ -363,7 +359,7 @@ describe('[client] Bridge client - abandoned calls', { skip: NO_HOST_ON_WINDOWS 
   it('should reject a timed-out call and a call a part came for, though their cancel throws', async (context) => {
     // Arrange - every cancel the connection is asked to send throws, after one attempt; the clock is the test's from
     // before the client exists, so it stands still while both requests go out and the part comes
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
     const extension = await openRelay(context, socketPath)
     fromExtension(extension, EXTENSION_HELLO)
     context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
@@ -533,7 +529,7 @@ const methodOf = async (extension: IExtensionEnd): Promise<unknown> => {
 // A relay of the test's own that greets a client as ready and answers its first request, once the client's hello and
 // that request came, with lines, all in one write.
 const answeringRelay = async (context: TestContext, lines: readonly unknown[]): Promise<string> => {
-  const socketPath = await tempSocketPath(context)
+  const socketPath = await temporaryAddress(context)
 
   await startFakeRelay(context, socketPath, (socket) => {
     let received = 0
@@ -594,7 +590,7 @@ describe('[client] Bridge client - downloads', { skip: NO_HOST_ON_WINDOWS }, () 
 
   it('should send no ack for a full first part nobody reads, and cancel the download when its timeout passes', async (context) => {
     // Arrange
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
     const extension = await openRelay(context, socketPath)
     fromExtension(extension, EXTENSION_HELLO)
     const timeoutMs = 300
@@ -698,7 +694,7 @@ describe('[client] Bridge client - downloads', { skip: NO_HOST_ON_WINDOWS }, () 
   ] as const) {
     it(`should close the connection and fail every call on a part with ${name}`, async (context) => {
       // Arrange - the download and a Slack call wait on the one connection
-      const socketPath = await tempSocketPath(context)
+      const socketPath = await temporaryAddress(context)
 
       const relay = await startFakeRelay(context, socketPath, (socket) => {
         socket.write(`${encodeLine(hostHello(PROTOCOL_REVISION))}${encodeLine(READY_LEG)}`)
@@ -812,7 +808,7 @@ describe('[client] Bridge client - downloads', { skip: NO_HOST_ON_WINDOWS }, () 
 describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () => {
   it('should say hello as a client of its package version before anything else', async (context) => {
     // Arrange
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
     const relay = await startFakeRelay(context, socketPath, () => undefined)
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
 
@@ -841,7 +837,7 @@ describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () 
   for (const revision of [1, 2, PROTOCOL_REVISION + 1]) {
     it(`should fail with the diagnostic against a host of revision ${revision}, and tell the host`, async (context) => {
       // Arrange
-      const socketPath = await tempSocketPath(context)
+      const socketPath = await temporaryAddress(context)
 
       const relay = await startFakeRelay(context, socketPath, (socket) => {
         socket.write(encodeLine(hostHello(revision)))
@@ -870,7 +866,7 @@ describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () 
 
   it('should take the hello of a host from before versioned hellos for malformed, not for revision 1', async (context) => {
     // Arrange
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
 
     await startFakeRelay(context, socketPath, (socket) => {
       socket.write(encodeLine({ type: 'hello' }))
@@ -888,9 +884,9 @@ describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () 
   it('should wait past the longest timer delay for a handshake and a reply, failing only at a timeout beyond it', async (context) => {
     // Arrange - a silent host, and a relay whose extension said hello, each with a client of a timeout past the delay
     const timeoutMs = TIMER_MAX_DELAY_MS + 1000
-    const silentPath = await tempSocketPath(context)
+    const silentPath = await temporaryAddress(context)
     await startFakeRelay(context, silentPath, () => undefined)
-    const readyPath = await tempSocketPath(context)
+    const readyPath = await temporaryAddress(context)
     const extension = await openRelay(context, readyPath)
     fromExtension(extension, EXTENSION_HELLO)
     context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
@@ -919,7 +915,7 @@ describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () 
 
   it('should fail with missing-hello once its deadline passes with the host silent, and close the connection', async (context) => {
     // Arrange
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
     await startFakeRelay(context, socketPath, () => undefined)
     const timeoutMs = 200
     const { client } = createClient(context, socketPath, timeoutMs)
@@ -948,7 +944,7 @@ describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () 
 
   it("should fail with missing-hello on the extension leg once its deadline passes before the extension's hello", async (context) => {
     // Arrange
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
     await openRelay(context, socketPath)
     const { client } = createClient(context, socketPath, 200)
 
@@ -961,7 +957,7 @@ describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () 
 
   it("should take a reply before the host's hello for an unexpected frame", async (context) => {
     // Arrange
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
 
     await startFakeRelay(context, socketPath, (socket) => {
       socket.write(encodeLine({ type: 'reply', id: 1, result: { ok: true } }))
@@ -978,7 +974,7 @@ describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () 
 
   it('should fail the calls in flight when the host says hello a second time, never renegotiating', async (context) => {
     // Arrange
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
 
     const relay = await startFakeRelay(context, socketPath, (socket) => {
       socket.write(encodeLine(hostHello(PROTOCOL_REVISION)))
@@ -1009,7 +1005,7 @@ describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () 
 
   it("should get the host's diagnostic when it connects after the extension's mismatch, keep it through the disconnect, and clear it on a later complete handshake", async (context) => {
     // Arrange
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
     const mismatched = await openRelay(context, socketPath)
     fromExtension(mismatched, { ...EXTENSION_HELLO, protocolRevision: PROTOCOL_REVISION - 1 })
     await mismatched.next()
@@ -1047,7 +1043,7 @@ describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () 
 
   it('should set the deadline before the connection, so the handshake spends from it', async (context) => {
     // Arrange
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
     const extension = await openRelay(context, socketPath)
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
     const startedAt = Date.now()
@@ -1075,7 +1071,7 @@ describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () 
 
   it('should abandon a call whose signal aborts during the handshake, sending nothing of it', async (context) => {
     // Arrange
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
     const extension = await openRelay(context, socketPath)
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
     const controller = new AbortController()
@@ -1102,7 +1098,7 @@ describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () 
 
   it('should send listen only once the handshake completed, so no event or ack flows before', async (context) => {
     // Arrange
-    const socketPath = await tempSocketPath(context)
+    const socketPath = await temporaryAddress(context)
     const extension = await openRelay(context, socketPath)
     const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
     client.listen(() => Promise.resolve())
@@ -1166,7 +1162,7 @@ describe('[client] Bridge client - send boundary', { skip: NO_HOST_ON_WINDOWS },
   ] as const) {
     it(`should fail with the typed diagnostic and send nothing when ready and a ${reason} arrive in one chunk`, async (context) => {
       // Arrange
-      const socketPath = await tempSocketPath(context)
+      const socketPath = await temporaryAddress(context)
 
       const relay = await startFakeRelay(context, socketPath, (socket) => {
         socket.write(`${encodeLine(hostHello(PROTOCOL_REVISION))}${encodeLine(READY_LEG)}${encodeLine(last)}`)

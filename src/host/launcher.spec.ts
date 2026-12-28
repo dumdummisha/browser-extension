@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { chmod, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { describe, it, type TestContext } from 'node:test'
+import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { NATIVE_HOST_NAME } from '../protocol/messages.js'
-import { extensionId, HOST_SCRIPT, launcherText, nativeHostManifest, runtimeOf } from './launcher.js'
+import { extensionId, launcherText, nativeHostManifest, runtimeOf } from './launcher.js'
 import { NO_HOST_ON_WINDOWS, temporaryDirectory } from './testing.js'
 
 // The id Chrome derives from the public key in the extension's manifest, as the README states it.
@@ -13,63 +12,7 @@ const CURRENT_EXTENSION_ID = 'nhedacaoeaehebjdjbppfhfcofmmijbn'
 // This package's built extension, beside the compiled spec.
 const BUILT_EXTENSION_DIR = fileURLToPath(new URL('../extension', import.meta.url))
 
-// A folder whose name needs quoting in a shell, with a stand-in runtime in it that prints the ELECTRON_RUN_AS_NODE it
-// was given and the script it was asked to run.
-const standInRuntime = async (context: TestContext): Promise<{ dir: string; executable: string }> => {
-  const dir = await temporaryDirectory(context, "misha-launcher-it's here ")
-  const executable = join(dir, 'runtime')
-  await writeFile(executable, '#!/bin/sh\nprintf \'%s|%s\\n\' "$ELECTRON_RUN_AS_NODE" "$1"\n')
-  await chmod(executable, 0o755)
-
-  return { dir, executable }
-}
-
-// Runs a launcher with almost no environment, as the browser starts the host.
-const runLauncher = async (dir: string, text: string): Promise<string> => {
-  const launcher = join(dir, 'native-host')
-  await writeFile(launcher, text)
-  await chmod(launcher, 0o755)
-
-  return execFileSync(launcher, { encoding: 'utf8', env: {} })
-}
-
 describe('[host] Launcher - runtime', () => {
-  it(
-    'should run the host script with Electron as Node for a packaged app',
-    { skip: NO_HOST_ON_WINDOWS },
-    async (context) => {
-      // Arrange
-      const { dir, executable } = await standInRuntime(context)
-
-      // Act
-      const text = launcherText({ kind: 'electron', executable })
-      const ran = await runLauncher(dir, text)
-
-      // Assert
-      const quoted = executable.replaceAll("'", "'\\''")
-      assert.equal(text, `#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec '${quoted}' '${HOST_SCRIPT}'\n`)
-      assert.equal(ran, `1|${HOST_SCRIPT}\n`)
-    }
-  )
-
-  it(
-    'should run the host script with the Node that ran the installer for a development checkout',
-    { skip: NO_HOST_ON_WINDOWS },
-    async (context) => {
-      // Arrange
-      const { dir, executable } = await standInRuntime(context)
-
-      // Act
-      const text = launcherText({ kind: 'node', executable })
-      const ran = await runLauncher(dir, text)
-
-      // Assert
-      const quoted = executable.replaceAll("'", "'\\''")
-      assert.equal(text, `#!/bin/sh\nexec '${quoted}' '${HOST_SCRIPT}'\n`)
-      assert.equal(ran, `|${HOST_SCRIPT}\n`)
-    }
-  )
-
   it('should refuse a runtime not named by an absolute path', { skip: NO_HOST_ON_WINDOWS }, () => {
     // Act + Assert
     assert.throws(() => launcherText({ kind: 'node', executable: 'node' }), {

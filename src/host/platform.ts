@@ -1,6 +1,7 @@
 import type { Server } from 'node:net'
 import { darwinHost } from './darwin.js'
 import type { HostRuntime } from './registration.js'
+import { win32Host } from './win32.js'
 
 // The seam between the native host and the system it runs on. Everything above it (the relay, the wire protocol, the
 // client, the installer's entry) is one implementation for every system; what a system does its own way sits below it,
@@ -16,7 +17,7 @@ export interface IAcquisition {
   readonly componentVersion: string
   // Ends the acquisition from outside: the browser's pipe ended or the takeover's deadline passed, as its reason says.
   readonly stop: AbortSignal
-  // The browser's pipe, whose end the relay records here.
+  // The browser's pipe, whose end the relay records here before it fires stop.
   readonly pipe: { readonly isOpen: boolean }
 }
 
@@ -41,9 +42,13 @@ export interface IHostPlatform {
 
 // The side of the system this process runs on.
 export const hostPlatform = (): IHostPlatform => {
-  if (process.platform !== 'darwin') {
-    throw new Error(`The native host runs on macOS, not ${process.platform}`)
+  if (process.platform === 'darwin') {
+    return darwinHost
   }
 
-  return darwinHost
+  if (process.platform === 'win32') {
+    return win32Host
+  }
+
+  throw new Error(`The native host runs on macOS and Windows, not ${process.platform}`)
 }

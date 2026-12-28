@@ -18,7 +18,6 @@ import {
   HOST_VERSION,
   type IClient,
   type IRelay,
-  NO_HOST_ON_WINDOWS,
   openClient,
   openRelay,
   openRelayAt,
@@ -50,7 +49,7 @@ const eventAt = (ts: string): BridgeEvent => {
   return { type: 'event', id: slackEventKey(ACCOUNT, frame), account: ACCOUNT, frame }
 }
 
-describe('[host] Relay - socket takeover', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Relay - socket takeover', () => {
   it('should take the socket over from a live relay, whose closing later leaves the new socket in place', async (context) => {
     // Arrange
     const socketPath = await temporaryAddress(context)
@@ -70,7 +69,7 @@ describe('[host] Relay - socket takeover', { skip: NO_HOST_ON_WINDOWS }, () => {
   })
 })
 
-describe('[host] Relay - requests', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Relay - requests', () => {
   it('should renumber requests and route each reply back to the client that asked, under its own id', async (context) => {
     // Arrange
     const relay = await startRelay(context)
@@ -98,7 +97,7 @@ describe('[host] Relay - requests', { skip: NO_HOST_ON_WINDOWS }, () => {
   })
 })
 
-describe('[host] Relay - message size', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Relay - message size', () => {
   it('should refuse a request too large for the extension without writing it, keeping the pipe and the client', async (context) => {
     // Arrange
     const relay = await startRelay(context)
@@ -150,7 +149,7 @@ describe('[host] Relay - message size', { skip: NO_HOST_ON_WINDOWS }, () => {
   })
 })
 
-describe('[host] Relay - events', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Relay - events', () => {
   it('should send events and status only to the listener, and drop them while nobody listens', async (context) => {
     // Arrange
     const relay = await startRelay(context)
@@ -233,7 +232,7 @@ describe('[host] Relay - events', { skip: NO_HOST_ON_WINDOWS }, () => {
   })
 })
 
-describe('[host] Relay - callers that gave up', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Relay - callers that gave up', () => {
   it("should pass a client's cancel on under the extension's id, and drop the reply that still comes", async (context) => {
     // Arrange
     const relay = await startRelay(context)
@@ -307,7 +306,7 @@ const partOf = (id: number, index: number, fill: number): Readonly<Record<string
   data: Buffer.alloc(FILE_CHUNK_BYTES, fill).toString('base64'),
 })
 
-describe('[host] Relay - download parts', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Relay - download parts', () => {
   it("should pass each part on under the client's id, keep the request through its parts and forget it with the reply", async (context) => {
     // Arrange
     const relay = await startRelay(context)
@@ -378,7 +377,7 @@ describe('[host] Relay - download parts', { skip: NO_HOST_ON_WINDOWS }, () => {
   })
 })
 
-describe('[host] Relay - a client that reads slowly', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Relay - a client that reads slowly', () => {
   it("should queue a full socket's lines and flush them in order, writing again after each time it fills", async (context) => {
     // Arrange
     const relay = await startRelay(context)
@@ -562,7 +561,7 @@ const lineReceived = (socket: Socket): Promise<void> =>
     socket.on('data', onData)
   })
 
-describe('[host] Relay - a refusal while the client reads slowly', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Relay - a refusal while the client reads slowly', () => {
   it('should send a refused client what its socket holds, then the diagnostic across two drains, then end', async (context) => {
     // Arrange - a host hello longer than a socket holds fills the socket; the extension leg's state waits behind it
     const socketPath = await temporaryAddress(context)
@@ -638,7 +637,7 @@ const hostDiagnostic = (
   recovery,
 })
 
-describe('[host] Relay - client handshake', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Relay - client handshake', () => {
   it("should greet a client at once with its hello and the extension leg's state, before the extension said hello", async (context) => {
     // Arrange
     const relay = await openRelay(context)
@@ -766,7 +765,7 @@ describe('[host] Relay - client handshake', { skip: NO_HOST_ON_WINDOWS }, () => 
   })
 })
 
-describe('[host] Relay - extension handshake', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Relay - extension handshake', () => {
   for (const [revision, recovery] of [
     [1, 'update-extension'],
     [2, 'update-extension'],
@@ -880,7 +879,7 @@ describe('[host] Relay - extension handshake', { skip: NO_HOST_ON_WINDOWS }, () 
   })
 })
 
-describe('[host] Relay - takeover handshake', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Relay - takeover handshake', () => {
   it("should let a host take the socket over while the holder's extension has not said hello", async (context) => {
     // Arrange
     const socketPath = await temporaryAddress(context)

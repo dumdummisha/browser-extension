@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createConnection, createServer, type Server, type ServerOpts, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PassThrough } from 'node:stream'
+import { PassThrough, type Writable } from 'node:stream'
 import type { TestContext } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
 import { createFrameReader, createLineReader, encodeFrame, encodeLine } from '../protocol/framing.js'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
+import { darwinHost } from './darwin.js'
+import { hostPlatform } from './platform.js'
 import { startNativeHostRelay } from './relay.js'
+import { win32Host } from './win32.js'
 
 // Spec helpers: a native host relay whose browser pipe the test holds, the queue what it sends arrives in, clients of
 // that relay, a server of the test's own on a socket path, the hellos, and a folder and an address of the test's own.
@@ -20,12 +24,16 @@ export const HOST_VERSION = '9.8.7'
 // The takeover deadline of a relay in these tests, well inside the test runner's timeout: a takeover between two
 // relays here settles within milliseconds.
 export const TAKEOVER_DEADLINE_MS = 5000
+// A deadline far shorter than the tests' own, for the takeovers that are meant to run into it.
+export const SHORT_TAKEOVER_DEADLINE_MS = 100
 
-// What node:test's skip option takes for a spec that needs the native host, or a server on a socket path like the
-// host's: on Windows the reason, and false everywhere else. The host does not run on Windows yet: Node cannot listen
-// on a socket path there, the bridge folder cannot be made owner-only without a POSIX user, the installer is for macOS
-// and the launcher is a shell script.
-export const NO_HOST_ON_WINDOWS = process.platform === 'win32' && 'the native host does not run on Windows yet'
+// What node:test's skip option takes for a spec of one system's side of the host: the reason on the other system, and
+// false on its own. The seam says which side this process runs on (platform.ts is the one reader of process.platform).
+export const MACOS_ONLY = hostPlatform() !== darwinHost && 'this spec tests the macOS side of the host (darwin.ts)'
+export const WINDOWS_ONLY = hostPlatform() !== win32Host && 'this spec tests the Windows side of the host (win32.ts)'
+// For a spec that needs the launcher's text or the installer, which the Windows side does not have yet.
+export const NO_INSTALLER_ON_WINDOWS =
+  hostPlatform() === win32Host && "the host's installer does not run on Windows yet"
 
 export const EXTENSION_HELLO = {
   type: 'hello',
@@ -65,14 +73,28 @@ export interface ITestRelay {
   readonly frames: IQueue<unknown>
 }
 
-// A relay the spec talks to from both sides.
-export interface IRelay {
-  readonly server: Server
+// A relay as a spec talks to it from both sides, whichever process the relay runs in.
+export interface IRelayEnds {
   readonly socketPath: string
   // The extension's end of the native messaging pipe: frames written here reach the relay, and what the relay sends
   // the extension arrives in the inbox.
-  readonly input: PassThrough
+  readonly input: Writable
   readonly extension: IQueue<unknown>
+}
+
+// A relay that runs in the spec's own process.
+export interface IRelay extends IRelayEnds {
+  readonly server: Server
+  readonly input: PassThrough
+}
+
+// A stand-in for the relay holding an address, which the spec controls.
+export interface IStandInHolder {
+  readonly server: Server
+  // One entry per connection it accepted, every line it was sent, and one entry each time a peer ended its side.
+  readonly accepted: IQueue<unknown>
+  readonly received: IQueue<unknown>
+  readonly ends: IQueue<unknown>
 }
 
 // A connection to a relay's socket, with the lines the relay sent it.
@@ -170,6 +192,43 @@ export const listenOn = async (
   return server
 }
 
+// A stand-in holder listening at address: it greets each connection with greeting, or stays silent when greeting is
+// null, keeps every line it is sent, and keeps its side of each connection open whatever the peer does.
+export const holdAddress = async (
+  context: TestContext,
+  address: string,
+  greeting: unknown
+): Promise<IStandInHolder> => {
+  const accepted = createQueue<unknown>()
+  const received = createQueue<unknown>()
+  const ends = createQueue<unknown>()
+
+  const server = await listenOn(context, address, { allowHalfOpen: true }, (socket) => {
+    accepted.put('accepted')
+    socket.setEncoding('utf8')
+    socket.on('data', createLineReader(received.put))
+    socket.on('error', () => undefined)
+    // The peer's end of its side, or the close of a connection that had no end of its own: one entry either way.
+    const connection = { hasEnded: false }
+
+    const ended = (): void => {
+      if (!connection.hasEnded) {
+        connection.hasEnded = true
+        ends.put('ended')
+      }
+    }
+
+    socket.on('end', ended)
+    socket.on('close', ended)
+
+    if (greeting !== null) {
+      socket.write(encodeLine(greeting))
+    }
+  })
+
+  return { server, accepted, received, ends }
+}
+
 // Lets what one end already wrote reach the other, so a queue that stays empty means nothing more went out.
 export const drained = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
 
@@ -181,15 +240,26 @@ export const temporaryDirectory = async (context: TestContext, prefix: string): 
   return dir
 }
 
-// An address of the test's own for a relay or a server to listen at: a socket path in a folder of the test's own.
+// An address of the test's own for a relay or a server to listen at: on macOS a socket path in a folder of the test's
+// own, on Windows a pipe name no other test has and no user's bridge can have (platform.ts socketPathIn).
 export const temporaryAddress = async (context: TestContext): Promise<string> =>
-  join(await temporaryDirectory(context, 'misha-bridge-'), 'bridge.sock')
+  hostPlatform() === win32Host
+    ? `\\\\.\\pipe\\misha-browser-test-${randomUUID()}`
+    : join(await temporaryDirectory(context, 'misha-bridge-'), 'bridge.sock')
+
+// The environment of a child process a spec starts on process.execPath to run a script. A spec that itself runs on
+// Electron as Node has to say so for the child too, which would otherwise start as an Electron app.
+export const scriptEnvironment = (variables: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
+  ...process.env,
+  ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
+  ...variables,
+})
 
 export const send = ({ socket }: IClient, message: unknown): void => {
   socket.write(encodeLine(message))
 }
 
-export const fromExtension = ({ input }: IRelay, frame: unknown): void => {
+export const fromExtension = ({ input }: IRelayEnds, frame: unknown): void => {
   input.write(encodeFrame(frame))
 }
 
@@ -234,7 +304,7 @@ export const startRelayIn = (socketPath: string): Promise<Server> =>
   takeOverWith(socketPath, new PassThrough(), TAKEOVER_DEADLINE_MS)
 
 // A connection that has not said hello, with the relay's hello taken.
-export const openClient = async ({ socketPath }: IRelay): Promise<IClient> => {
+export const openClient = async ({ socketPath }: IRelayEnds): Promise<IClient> => {
   const socket = createConnection(socketPath)
   const inbox = createQueue<unknown>()
   socket.setEncoding('utf8')
@@ -246,7 +316,7 @@ export const openClient = async ({ socketPath }: IRelay): Promise<IClient> => {
 
 // A client whose hello agreed, once the relay reports a ready extension leg: the leg may still have been awaiting the
 // extension's hello, already on its way, when the client connected.
-export const connectClient = async (relay: IRelay): Promise<IClient> => {
+export const connectClient = async (relay: IRelayEnds): Promise<IClient> => {
   const client = await openClient(relay)
   send(client, CLIENT_HELLO)
 
@@ -269,7 +339,7 @@ export const closeOf = ({ socket }: IClient): Promise<unknown> => {
 
 // A request that went through and its reply came back proves the relay handled everything the client sent before it,
 // and that nothing else reached the client in between.
-export const roundTrip = async (relay: IRelay, client: IClient): Promise<void> => {
+export const roundTrip = async (relay: IRelayEnds, client: IClient): Promise<void> => {
   send(client, { type: 'request', id: 99, method: 'slackCall', params: {}, deadline: DEADLINE })
   const request = await relay.extension.next()
   assert.ok(typeof request === 'object' && request !== null && 'id' in request && typeof request.id === 'number')
@@ -278,7 +348,7 @@ export const roundTrip = async (relay: IRelay, client: IClient): Promise<void> =
 }
 
 // Sends the client's request and answers the id the relay gave it on its way to the extension.
-export const requestFrom = async (relay: IRelay, client: IClient, id: number): Promise<number> => {
+export const requestFrom = async (relay: IRelayEnds, client: IClient, id: number): Promise<number> => {
   send(client, { type: 'request', id, method: 'slackDownload', params: {}, deadline: DEADLINE })
   const request = await relay.extension.next()
   assert.ok(typeof request === 'object' && request !== null && 'id' in request && typeof request.id === 'number')

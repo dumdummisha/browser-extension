@@ -12,7 +12,6 @@ import {
   HOST_VERSION,
   type IQueue,
   listenOn,
-  NO_HOST_ON_WINDOWS,
   startTestRelay,
   temporaryAddress,
 } from '../host/testing.js'
@@ -99,7 +98,7 @@ const startClient = async (
   return { ...createClient(context, socketPath, REQUEST_TIMEOUT_MS), extension }
 }
 
-describe('[client] Bridge client - configuration', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[client] Bridge client - configuration', () => {
   for (const requestTimeoutMs of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     it(`should refuse a request timeout of ${requestTimeoutMs}, before any connection or timer`, async (context) => {
       // Arrange
@@ -125,7 +124,7 @@ describe('[client] Bridge client - configuration', { skip: NO_HOST_ON_WINDOWS },
   }
 })
 
-describe('[client] Bridge client - events', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[client] Bridge client - events', () => {
   it('should acknowledge an event only once its handler resolves', async (context) => {
     // Arrange
     const { client, extension } = await startClient(context)
@@ -229,7 +228,7 @@ describe('[client] Bridge client - events', { skip: NO_HOST_ON_WINDOWS }, () => 
   })
 })
 
-describe('[client] Bridge client - status', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[client] Bridge client - status', () => {
   it('should publish each status snapshot, and undefined once the relay went away', async (context) => {
     // Arrange
     const { client, extension } = await startClient(context)
@@ -250,7 +249,7 @@ describe('[client] Bridge client - status', { skip: NO_HOST_ON_WINDOWS }, () => 
   })
 })
 
-describe('[client] Bridge client - Slack calls', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[client] Bridge client - Slack calls', () => {
   it('should send a call with the deadline its timeout sets, and answer its checked result', async (context) => {
     // Arrange
     const { client, extension } = await startClient(context)
@@ -311,7 +310,7 @@ describe('[client] Bridge client - Slack calls', { skip: NO_HOST_ON_WINDOWS }, (
   })
 })
 
-describe('[client] Bridge client - abandoned calls', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[client] Bridge client - abandoned calls', () => {
   it('should abandon only the call whose signal aborts, and cancel it at the extension', async (context) => {
     // Arrange
     const { client, extension } = await startClient(context)
@@ -550,7 +549,7 @@ const answeringRelay = async (context: TestContext, lines: readonly unknown[]): 
   return socketPath
 }
 
-describe('[client] Bridge client - downloads', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[client] Bridge client - downloads', () => {
   it('should stream a file part by part as it is read, acking each part, and send no cancel at its end', async (context) => {
     // Arrange
     const { client, extension } = await startClient(context)
@@ -805,7 +804,7 @@ describe('[client] Bridge client - downloads', { skip: NO_HOST_ON_WINDOWS }, () 
   })
 })
 
-describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[client] Bridge client - handshake', () => {
   it('should say hello as a client of its package version before anything else', async (context) => {
     // Arrange
     const socketPath = await temporaryAddress(context)
@@ -1116,7 +1115,7 @@ describe('[client] Bridge client - handshake', { skip: NO_HOST_ON_WINDOWS }, () 
   })
 })
 
-describe('[client] Bridge client - send boundary', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[client] Bridge client - send boundary', () => {
   it('should send nothing of a call whose signal aborts right after it was made on a ready connection', async (context) => {
     // Arrange - the connection is ready before the call
     const { client, extension } = await startClient(context)

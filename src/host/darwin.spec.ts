@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { constants } from 'node:fs'
 import { chmod, lstat, mkdir, open, stat, symlink, writeFile } from 'node:fs/promises'
-import { createServer, type Server } from 'node:net'
+import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it, type TestContext } from 'node:test'
@@ -18,13 +18,15 @@ import {
   fromExtension,
   HOST_HELLO,
   HOST_VERSION,
-  type IQueue,
+  holdAddress,
   type IRelay,
+  type IStandInHolder,
   listenOn,
-  NO_HOST_ON_WINDOWS,
+  MACOS_ONLY,
   requestFrom,
   roundTrip,
   serverEnds,
+  SHORT_TAKEOVER_DEADLINE_MS,
   startRelayAt,
   startRelayIn,
   stopReading,
@@ -53,7 +55,7 @@ const leaveStaleSocket = async (socketPath: string): Promise<void> => {
 const startRelay = async (context: TestContext): Promise<IRelay> =>
   startRelayAt(context, join(await tempDir(context), 'bridge', 'bridge.sock'))
 
-describe('[host] macOS - bridge folder', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] macOS - bridge folder', { skip: MACOS_ONLY }, () => {
   it('should make an existing bridge folder others may open owner-only before it binds', async (context) => {
     // Arrange
     const bridgeDir = join(await tempDir(context), 'bridge')
@@ -128,7 +130,7 @@ describe('[host] macOS - bridge folder', { skip: NO_HOST_ON_WINDOWS }, () => {
   })
 })
 
-describe('[host] macOS - socket path', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] macOS - socket path', { skip: MACOS_ONLY }, () => {
   it('should remove a socket nothing listens on, left by a host that crashed', async (context) => {
     // Arrange
     const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
@@ -177,7 +179,7 @@ describe('[host] macOS - socket path', { skip: NO_HOST_ON_WINDOWS }, () => {
   })
 })
 
-describe('[host] macOS - a client that half-closes', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] macOS - a client that half-closes', { skip: MACOS_ONLY }, () => {
   it('should deliver the replies a slow client was already given, in order, then end, cancelling what is pending', async (context) => {
     // Arrange - a large reply fills the socket, a second waits in the queue, and a third request is still pending
     const relay = await startRelay(context)
@@ -237,7 +239,7 @@ describe('[host] macOS - a client that half-closes', { skip: NO_HOST_ON_WINDOWS 
   })
 })
 
-describe('[host] macOS - takeover refusals', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] macOS - takeover refusals', { skip: MACOS_ONLY }, () => {
   for (const [holderHello, reason] of [
     [{ ...HOST_HELLO, protocolRevision: PROTOCOL_REVISION + 1 }, 'revision-mismatch'],
     [{ type: 'hello' }, 'malformed-hello'],
@@ -276,43 +278,14 @@ describe('[host] macOS - takeover refusals', { skip: NO_HOST_ON_WINDOWS }, () =>
   }
 })
 
-// A holder of the socket path that the test controls: it greets each connection with greeting, or stays silent when
-// greeting is null, keeps every line it is sent, and keeps its side of each connection open whatever the peer does.
-// ends: one entry each time a peer ended its side of a connection.
-const startHolder = async (
-  context: TestContext,
-  socketPath: string,
-  greeting: unknown
-): Promise<{
-  readonly server: Server
-  readonly accepted: IQueue<unknown>
-  readonly received: IQueue<unknown>
-  readonly ends: IQueue<unknown>
-}> => {
+// A stand-in holder of a socket path, in a bridge folder made for it.
+const startHolder = async (context: TestContext, socketPath: string, greeting: unknown): Promise<IStandInHolder> => {
   await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 })
-  const accepted = createQueue<unknown>()
-  const received = createQueue<unknown>()
-  const ends = createQueue<unknown>()
 
-  const server = await listenOn(context, socketPath, { allowHalfOpen: true }, (socket) => {
-    accepted.put('accepted')
-    socket.setEncoding('utf8')
-    socket.on('data', createLineReader(received.put))
-    socket.on('error', () => undefined)
-    socket.on('end', () => ends.put('ended'))
-
-    if (greeting !== null) {
-      socket.write(encodeLine(greeting))
-    }
-  })
-
-  return { server, accepted, received, ends }
+  return holdAddress(context, socketPath, greeting)
 }
 
-// A deadline far shorter than the tests' own, for the takeovers that are meant to run into it.
-const SHORT_TAKEOVER_DEADLINE_MS = 100
-
-describe('[host] macOS - takeover bounds', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] macOS - takeover bounds', { skip: MACOS_ONLY }, () => {
   it('should give up on a silent holder at its deadline, leave its socket in place and release the bridge lock', async (context) => {
     // Arrange
     const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
@@ -397,7 +370,7 @@ const lockTakenTwice = async (socketPath: string): Promise<void> => {
   }
 }
 
-describe('[host] macOS - bridge lock', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] macOS - bridge lock', { skip: MACOS_ONLY }, () => {
   it('should give up at its deadline while another host holds the bridge lock, and close the lock it gets later without binding', async (context) => {
     // Arrange - the test holds the bridge lock as another host would
     const socketPath = join(await tempDir(context), 'bridge', 'bridge.sock')
@@ -478,7 +451,7 @@ const runLauncher = async (dir: string, text: string): Promise<string> => {
   return execFileSync(launcher, { encoding: 'utf8', env: {} })
 }
 
-describe('[host] macOS - launcher', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] macOS - launcher', { skip: MACOS_ONLY }, () => {
   it('should run the host script with Electron as Node for a packaged app', async (context) => {
     // Arrange
     const { dir, executable } = await standInRuntime(context)

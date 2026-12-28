@@ -5,15 +5,7 @@ import { describe, it, type TestContext } from 'node:test'
 import { createLineReader, encodeLine, HOST_MESSAGE_MAX_BYTES } from '../protocol/framing.js'
 import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import { askHolderToLetGo, type HolderAnswer } from './takeover.js'
-import {
-  createQueue,
-  HOST_HELLO,
-  HOST_VERSION,
-  type IQueue,
-  listenOn,
-  NO_HOST_ON_WINDOWS,
-  temporaryAddress,
-} from './testing.js'
+import { createQueue, HOST_HELLO, HOST_VERSION, type IQueue, listenOn, temporaryAddress } from './testing.js'
 
 const TAKEOVER_HELLO = {
   type: 'hello',
@@ -77,7 +69,7 @@ const linesTo = (holder: Socket): IQueue<unknown> => {
   return lines
 }
 
-describe('[host] Takeover - asking the holder', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Takeover - asking the holder', () => {
   it('should send its hello and the takeover line, and keep its own side of the connection open', async (context) => {
     // Arrange
     const { asker, holder } = await startExchange(context)
@@ -163,7 +155,7 @@ describe('[host] Takeover - asking the holder', { skip: NO_HOST_ON_WINDOWS }, ()
   })
 })
 
-describe('[host] Takeover - a holder that cannot be read', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Takeover - a holder that cannot be read', () => {
   for (const [what, firstLine, reason, peer, recovery] of [
     ['is no hello', { type: 'extension-leg', state: 'ready' }, 'unexpected-frame', {}, 'versions-unchecked'],
     [
@@ -179,7 +171,7 @@ describe('[host] Takeover - a holder that cannot be read', { skip: NO_HOST_ON_WI
       // Arrange
       const { answer, holder } = await startExchange(context)
       const lines = linesTo(holder)
-      const ended = once(holder, 'end')
+      const ended = once(holder, 'close')
 
       // Act
       holder.write(encodeLine(firstLine))
@@ -223,7 +215,7 @@ describe('[host] Takeover - a holder that cannot be read', { skip: NO_HOST_ON_WI
       // Arrange
       const { answer, holder } = await startExchange(context)
       const lines = linesTo(holder)
-      const ended = once(holder, 'end')
+      const ended = once(holder, 'close')
 
       // Act
       holder.write(text)
@@ -249,12 +241,12 @@ describe('[host] Takeover - a holder that cannot be read', { skip: NO_HOST_ON_WI
   })
 })
 
-describe('[host] Takeover - stop', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Takeover - stop', () => {
   it('should answer that it was stopped before it asked, having sent the holder nothing', async (context) => {
     // Arrange - a holder that says nothing
     const { answer, holder, stop } = await startExchange(context)
     const lines = linesTo(holder)
-    const ended = once(holder, 'end')
+    const ended = once(holder, 'close')
 
     // Act
     stop.abort(new Error('the spec stopped it'))

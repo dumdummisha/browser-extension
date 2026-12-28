@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { NATIVE_HOST_NAME } from '../protocol/messages.js'
 import { extensionIdFromKey } from './extension-id.js'
 import { nativeHostManifest } from './launcher.js'
-import { NO_HOST_ON_WINDOWS, temporaryDirectory } from './testing.js'
+import { MACOS_ONLY, temporaryDirectory } from './testing.js'
 
 const INSTALLER = fileURLToPath(new URL('install.js', import.meta.url))
 // The id of this package's own extension, as the README states it: the installer must not name it for another folder.
@@ -36,7 +36,7 @@ const scratch = async (context: TestContext): Promise<IScratch> => {
 const runInstaller = (home: string, args: readonly string[], cwd: string): SpawnSyncReturns<string> =>
   spawnSync(process.execPath, [INSTALLER, ...args], { cwd, env: { HOME: home }, encoding: 'utf8' })
 
-describe('[host] Installer - extension folder', { skip: NO_HOST_ON_WINDOWS }, () => {
+describe('[host] Installer - extension folder', { skip: MACOS_ONLY }, () => {
   it('should refuse to run without the extension folder, before it writes anything', async (context) => {
     // Arrange
     const { root, home } = await scratch(context)

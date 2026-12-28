@@ -27,6 +27,9 @@ import { RelayConnection } from './relay-connection.js'
 const ACCOUNT = { teamId: 'T0EXAMPLE1', userId: 'U0EXAMPLE1' }
 // The request timeout of a client in these tests, well inside the test runner's timeout.
 const REQUEST_TIMEOUT_MS = 5000
+// How long a listening client of these tests waits before it connects again: short, so a test that waits for it ends
+// soon, and a spec that tells the delay from none sets the clock itself.
+const RECONNECT_DELAY_MS = 50
 
 const STATUS: BridgeStatus = {
   type: 'status',
@@ -78,7 +81,7 @@ const createClient = (
   const client = new BridgeClient({
     socketPath,
     requestTimeoutMs,
-    reconnectDelayMs: 50,
+    reconnectDelayMs: RECONNECT_DELAY_MS,
     onHandlerError: (event, error) => rejected.push({ event, error }),
   })
 
@@ -111,7 +114,13 @@ describe('[client] Bridge client - configuration', () => {
 
       // Act + Assert
       assert.throws(
-        () => new BridgeClient({ socketPath, requestTimeoutMs, reconnectDelayMs: 50, onHandlerError: () => undefined }),
+        () =>
+          new BridgeClient({
+            socketPath,
+            requestTimeoutMs,
+            reconnectDelayMs: RECONNECT_DELAY_MS,
+            onHandlerError: () => undefined,
+          }),
         {
           name: 'RangeError',
           message: `The bridge client's requestTimeoutMs must be a finite number of milliseconds, not ${requestTimeoutMs}`,
@@ -246,6 +255,99 @@ describe('[client] Bridge client - status', () => {
 
     // Assert
     assert.deepEqual([snapshot, latest, gone], [STATUS, STATUS, undefined])
+  })
+})
+
+describe('[client] Bridge client - a handover between hosts', () => {
+  it('should lose its status, connect again once its delay passed and listen at the host that took over', async (context) => {
+    // Arrange - a listening client of the first host, and from here the test's own clock for its reconnect delay
+    const socketPath = await temporaryAddress(context)
+    const first = await openRelay(context, socketPath)
+    fromExtension(first, EXTENSION_HELLO)
+    const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
+    const published = createQueue<BridgeStatus | undefined>()
+    client.onStatus(published.put)
+    client.listen(() => Promise.resolve())
+    assert.deepEqual(await first.next(), { type: 'listener' })
+    fromExtension(first, STATUS)
+    assert.deepEqual(await published.next(), STATUS)
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+
+    // Act - a second host takes the address over
+    const second = await openRelay(context, socketPath)
+    fromExtension(second, EXTENSION_HELLO)
+    const gone = [await published.next(), client.status()]
+    const connections = [client.bridgeState().connection]
+    context.mock.timers.tick(RECONNECT_DELAY_MS - 1)
+    connections.push(client.bridgeState().connection)
+    context.mock.timers.tick(1)
+    connections.push(client.bridgeState().connection)
+    context.mock.timers.reset()
+    const listener = await second.next()
+    fromExtension(second, STATUS)
+    const again = await published.next()
+
+    // Assert - no connection until the delay has passed in full, then one that listens at the second host
+    assert.deepEqual(gone, [undefined, undefined])
+    assert.deepEqual(connections, ['closed', 'closed', 'awaiting-hello'])
+    assert.deepEqual([listener, again], [{ type: 'listener' }, STATUS])
+  })
+
+  it('should reject a call in flight as closed, and never send it to the host that took over', async (context) => {
+    // Arrange - the first host's extension has the request
+    const socketPath = await temporaryAddress(context)
+    const first = await openRelay(context, socketPath)
+    fromExtension(first, EXTENSION_HELLO)
+    const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
+    const inFlight = client.call(ACCOUNT, 'chat.postMessage', { channel: 'C0EXAMPLE1', text: 'hi' })
+    await first.next()
+
+    const closed = assert.rejects(inFlight, {
+      name: 'BridgeError',
+      message: 'The browser bridge closed (the browser quit or the extension reloaded)',
+    })
+
+    // Act - a second host takes the address over, and the client calls again
+    const second = await openRelay(context, socketPath)
+    fromExtension(second, EXTENSION_HELLO)
+    await closed
+    const next = client.call(ACCOUNT, 'auth.test', {})
+    const request = await second.next()
+
+    // Assert - the first frame the second host's extension gets is the later call
+    assert.ok(typeof request === 'object' && request !== null && 'id' in request && 'params' in request)
+    assert.deepEqual(request.params, { account: ACCOUNT, method: 'auth.test', params: {} })
+    fromExtension(second, { type: 'reply', id: request.id, result: { ok: true } })
+    assert.deepEqual(await next, { ok: true })
+    assert.equal(second.size(), 0)
+  })
+
+  it('should reject a call as unreachable while no host listens, with nothing written', async (context) => {
+    // Arrange - an address nothing listens at
+    const socketPath = await temporaryAddress(context)
+    const { client } = createClient(context, socketPath, REQUEST_TIMEOUT_MS)
+
+    // Act
+    const unreachable = client.call(ACCOUNT, 'chat.postMessage', { channel: 'C0EXAMPLE1', text: 'hi' })
+
+    await assert.rejects(unreachable, {
+      name: 'BridgeError',
+      message:
+        `Could not reach the browser bridge at ${socketPath}. Is the browser running with the Misha extension ` +
+        'loaded and its native host installed?',
+    })
+
+    const host = await openRelay(context, socketPath)
+    fromExtension(host, EXTENSION_HELLO)
+    const next = client.call(ACCOUNT, 'auth.test', {})
+    const request = await host.next()
+
+    // Assert - a host that starts afterwards gets the later call first, and nothing of the earlier one
+    assert.ok(typeof request === 'object' && request !== null && 'id' in request && 'params' in request)
+    assert.deepEqual(request.params, { account: ACCOUNT, method: 'auth.test', params: {} })
+    fromExtension(host, { type: 'reply', id: request.id, result: { ok: true } })
+    assert.deepEqual(await next, { ok: true })
+    assert.equal(host.size(), 0)
   })
 })
 

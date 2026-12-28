@@ -248,7 +248,7 @@ describe("[host] Windows registration - the account's home", { skip: WINDOWS_ONL
 describe("[host] Windows registration - the system's programs", { skip: WINDOWS_ONLY }, () => {
   for (const [root, program] of [
     ['C:\\Windows', 'C:\\Windows\\System32\\reg.exe'],
-    ['\\\\server\\share\\Windows', '\\\\server\\share\\Windows\\System32\\reg.exe'],
+    ['d:/Windows', 'd:\\Windows\\System32\\reg.exe'],
   ] as const) {
     it(`should find a program in the System32 folder of the root ${root}`, () => {
       // Act + Assert
@@ -256,13 +256,23 @@ describe("[host] Windows registration - the system's programs", { skip: WINDOWS_
     })
   }
 
-  for (const root of ['Windows', '.\\Windows', 'C:Windows', '\\Windows']) {
-    it(`should refuse the root ${root}, which is read from wherever the process works`, () => {
-      // Act + Assert
-      assert.throws(() => systemProgramUnder(root, 'reg.exe'), {
-        message: `The environment's SystemRoot is ${root}, which is no full path, so reg.exe cannot be found`,
+  for (const [where, roots] of [
+    [
+      'is read from wherever the process works',
+      ['Windows', '.\\Windows', 'C:Windows', '\\Windows', '\\', '///Windows'],
+    ],
+    ['would name a program on a network share', ['\\\\Windows', '\\\\server\\share\\Windows']],
+  ] as const) {
+    for (const root of roots) {
+      it(`should refuse the root ${root}, which ${where}`, () => {
+        // Act + Assert
+        assert.throws(() => systemProgramUnder(root, 'reg.exe'), {
+          message:
+            `The environment's SystemRoot is ${root}, which does not start with a drive letter, a colon and a ` +
+            'separator, so reg.exe is not looked for under it',
+        })
       })
-    })
+    }
   }
 })
 

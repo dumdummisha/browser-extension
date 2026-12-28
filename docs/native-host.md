@@ -44,7 +44,7 @@ On Windows it also stops when:
 
 - the home it sees is not your account's own profile folder, for example in a shell that redirects `USERPROFILE`. The registry key belongs to the account while the files follow the home, so a run under another home would share the key and keep files of its own. The two folders are compared as they are spelled, and the error names both.
 - the path of the launcher, of the runtime or of the host's script holds `%` or `!`. The command processor rewrites such a path, so it could come to name another file. The error names the path.
-- the environment names no `SystemRoot`, under which `reg.exe` is found, or names one that is no full path (a drive letter with its root, or a server and share). A program under any other path would be looked for from the folder the installer happens to run in.
+- the environment names no `SystemRoot`, under which `reg.exe` is found, or names one that does not start with a drive letter, a colon and a separator, as `C:\Windows` does. A root without a drive would be read from the folder and drive the installer happens to run in, and one that starts with two separators would name a network share.
 - `reg.exe` cannot be started, ends without an exit status or ends with a status other than 0. The error says which, with the status when there is one.
 
 A run that is refused for its home, for a path or for its `SystemRoot` writes nothing. A run whose registry write fails has already written the two files. What the registry value holds after such a run is not known: `reg.exe` reports that it failed, not what it left.

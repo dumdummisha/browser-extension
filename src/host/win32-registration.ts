@@ -90,21 +90,29 @@ export const sameHome = (seen: string, profile: string): string => {
 // The home of the account this process runs as, for a registration. It only reads.
 export const accountHome = (): string => sameHome(homedir(), userInfo().homedir)
 
-// A path Windows reads the same way from every folder and drive: it starts with a drive letter and that drive's root,
-// or with the two separators of a server and share.
-const FULL_PATH = /^(?:[A-Za-z]:[\\/]|[\\/]{2})/u
+// The one form the system's root is taken in: a drive letter, a colon and a separator, as in C:\Windows. The folder
+// of the system's programs is joined to the root, and a root of any other form could name another place once it is.
+// A path with no drive, or with a drive and no root, is read from the folder and drive the process happens to work
+// in, and so is one that starts with three separators, which the join folds into one. Two separators at the start
+// name a server and a share, and the join takes those from whatever follows: \\Windows with System32 joined to it is
+// the share System32 on a server called Windows. A root that does name a server and a share is refused with those: a
+// program under it would come from another computer.
+const ON_A_DRIVE = /^[A-Za-z]:[\\/]/u
 
 // A program of Windows' own by its absolute path, under the system's root, which the environment names as SystemRoot.
-// It is never looked for through PATH, which could name a program of the same name anywhere. The root has to be a full
-// path for the same reason: a program named by any other path is looked for from the folder and drive the process
-// happens to work in, and whatever is found there would be run and its exit status read as the system's answer.
+// It is never looked for through PATH, which could name a program of the same name anywhere. The root has to be on a
+// drive, in the form above, for the same reason: whatever a path of another form led to would be run, and its exit
+// status read as the system's answer.
 export const systemProgramUnder = (root: string | undefined, name: string): string => {
   if (root === undefined || root === '') {
     throw new Error(`The environment names no SystemRoot, so ${name} cannot be found`)
   }
 
-  if (!FULL_PATH.test(root)) {
-    throw new Error(`The environment's SystemRoot is ${root}, which is no full path, so ${name} cannot be found`)
+  if (!ON_A_DRIVE.test(root)) {
+    throw new Error(
+      `The environment's SystemRoot is ${root}, which does not start with a drive letter, a colon and a separator, ` +
+        `so ${name} is not looked for under it`
+    )
   }
 
   return join(root, 'System32', name)

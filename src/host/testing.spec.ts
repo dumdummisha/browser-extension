@@ -27,21 +27,25 @@ describe('[host] Spec helpers - a stand-in holder', () => {
 })
 
 describe("[host] Spec helpers - a test's cleanup", () => {
-  it('should run every step in the order they were registered when one fails, and then fail with what failed', async () => {
-    // Arrange - a stand-in for a test, which keeps the hooks it is given
+  it('should run every step in the order they were registered when some fail, write out what failed and then fail with it', async () => {
+    // Arrange - a stand-in for a test, which keeps the hooks and the diagnostics it is given
     const hooks: (() => Promise<void>)[] = []
+    const written: string[] = []
     const ran: string[] = []
-    const failure = new Error('the first step failed')
+    const [thrown, rejected] = [new Error('the first step failed'), new Error('the third step failed')]
 
     const test = {
       after: (hook: () => Promise<void>): void => {
         hooks.push(hook)
       },
+      diagnostic: (message: string): void => {
+        written.push(message)
+      },
     }
 
     atEnd(test, () => {
       ran.push('first')
-      throw failure
+      throw thrown
     })
 
     atEnd(test, async () => {
@@ -49,19 +53,29 @@ describe("[host] Spec helpers - a test's cleanup", () => {
       ran.push('second')
     })
 
-    // Act - the one hook the two steps share
+    atEnd(test, async () => {
+      await drained()
+      ran.push('third')
+      throw rejected
+    })
+
+    // Act - the one hook the three steps share
     const [hook, ...others] = hooks
     assert.ok(hook !== undefined && others.length === 0)
     const ended = hook()
 
-    // Assert
+    // Assert - the diagnostics are what shows the failures when the runner drops the hook's own error
     await assert.rejects(ended, (error) => {
       assert.ok(error instanceof AggregateError)
-      assert.deepEqual(error.errors, [failure])
+      assert.deepEqual(error.errors, [thrown, rejected])
 
       return true
     })
 
-    assert.deepEqual(ran, ['first', 'second'])
+    assert.deepEqual(ran, ['first', 'second', 'third'])
+    assert.deepEqual(written, [
+      'A cleanup of the test threw: the first step failed',
+      'A cleanup of the test threw: the third step failed',
+    ])
   })
 })

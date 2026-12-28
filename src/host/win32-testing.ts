@@ -348,15 +348,22 @@ export const reg = (...args: readonly string[]): number | null => {
 // messaging hosts. The key above it is made here, so that deleting it has one expected answer whatever the test wrote,
 // and is deleted with everything in it once the test ends, also when the test failed.
 //
-// The deletion is registered before the key is made, so a key whose making failed part way is deleted as well. Such a
-// key may not be there at all, so the deletion's answer is asserted only for a key that was made.
+// The deletion is registered before the key is made, so a key whose making failed part way is deleted as well. Only
+// status 0 confirms a deletion: reg.exe has one status, 1, for a delete that failed, whatever the reason. Any other
+// answer fails the cleanup and names the key. After a making that was not confirmed there may have been no key to
+// delete, so the failure then says that it does not show one was left.
 export const scratchRegistryRoot = (context: TestContext): string => {
   const scratch = `HKCU\\Software\\misha-browser-test\\${randomUUID()}`
   const key = { isMade: false }
 
   atEnd(context, () => {
     const deleted = reg('delete', scratch, '/f')
-    assert.ok(deleted === 0 || !key.isMade, `reg.exe ended with ${deleted} for the delete of ${scratch}`)
+    const answer = `reg.exe ended with ${deleted} for the delete of ${scratch}`
+
+    assert.ok(
+      deleted === 0,
+      key.isMade ? answer : `${answer}, whose making was not confirmed, so this does not say that a key was left`
+    )
   })
 
   assert.equal(reg('add', scratch, '/f'), 0)

@@ -130,9 +130,11 @@ export const createQueue = <TItem>(): IQueue<TItem> => {
   }
 }
 
-// A test, as far as its end goes: it takes a hook to run once it has ended. The context node:test gives a test is one.
+// A test, as far as its end goes: it takes a hook to run once it has ended, and lines to show with its result. The
+// context node:test gives a test is one.
 interface IEndingTest {
   readonly after: (hook: () => Promise<void>) => void
+  readonly diagnostic: (message: string) => void
 }
 
 // What ends the things each test started, in the order the test registered them.
@@ -143,6 +145,10 @@ const cleanups = new WeakMap<IEndingTest, (() => unknown)[]>()
 // node:test would not do that with a hook per step: it stops at the first hook that throws, so one failed cleanup
 // would leave in place what the later ones end, such as a process, a pipe or a registry key. So a test has one hook,
 // which runs the steps itself.
+//
+// What each step threw is also written out as a diagnostic of the test, before the hook throws. node:test drops what
+// a hook throws when the test's own body has already failed, and the diagnostics are then all that says what the
+// test may have left. A step that ends a folder or a registry key names it in what it throws.
 export const atEnd = (context: IEndingTest, step: () => unknown): void => {
   const registered = cleanups.get(context)
   if (registered !== undefined) {
@@ -166,6 +172,11 @@ export const atEnd = (context: IEndingTest, step: () => unknown): void => {
     }
 
     if (failures.length > 0) {
+      for (const failure of failures) {
+        const reason = failure instanceof Error ? failure.message : String(failure)
+        context.diagnostic(`A cleanup of the test threw: ${reason}`)
+      }
+
       throw new AggregateError(failures, 'Not every cleanup of the test succeeded')
     }
   })

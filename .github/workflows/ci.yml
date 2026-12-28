@@ -1,6 +1,6 @@
-# The gates a change passes before review: types, lint, format and the specs, on macOS, where the native host runs, and
-# on Windows, where the package builds for an application that installs it there. Beside them, on a runner of its own
-# per system, the install of this commit as a git dependency, which is how the package is consumed.
+# The gates a change passes before review: types, lint, format and the specs, on macOS and on Windows, the two systems
+# the native host runs on. Beside them, on a runner of its own per system, the install of this commit as a git
+# dependency, which is how the package is consumed.
 name: CI
 
 on:
@@ -39,13 +39,18 @@ jobs:
       - run: pnpm format:check
       - run: pnpm test
 
-  # The native host does not run on Windows, so this job lists its own steps: the install, the gates that start no host
-  # and the specs (one that needs the host, or a tool Windows lacks, skips itself there with its reason). The steps run
+  # The same gates on Windows (a spec of the macOS side of the host, or one that needs a tool Windows lacks, skips itself
+  # there with its reason), and then the host's and the client's specs once more on Electron run as Node. The steps run
   # in the runner's default shell, PowerShell, and pnpm runs package scripts through cmd.exe.
   # Git Bash has POSIX tools on its PATH, so a script written for sh could pass under it and still fail on a machine
   # without them.
   windows:
     runs-on: windows-latest
+    env:
+      # The Electron an application that bundles the host ships today, which moves when that application's does, and
+      # the SHA-256 that release's SHASUMS256.txt gives for its Windows x64 archive.
+      ELECTRON_VERSION: 45.7.0
+      ELECTRON_SHA256: 911cf1d9f6f0af55971f53a3e316b5c22706eaba6c54095f976446932c3cfd82
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,6 +69,27 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm test
+
+      # An application runs the host on its own Electron as Node, whose Node and libuv are not the ones above. Electron
+      # is fetched here and is no dependency of the package: an application's install of the package installs the
+      # package's development dependencies to build it, and would fetch Electron with them.
+      - name: Fetch Electron
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'electron.zip'
+          $release = "https://github.com/electron/electron/releases/download/v$env:ELECTRON_VERSION"
+          Invoke-WebRequest -Uri "$release/electron-v$env:ELECTRON_VERSION-win32-x64.zip" -OutFile $archive
+
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:ELECTRON_SHA256) {
+            throw "The Electron archive does not have the pinned SHA-256"
+          }
+
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'electron')
+
+      # dist/ is the build the step above tested.
+      - name: Run the host's and the client's specs on Electron as Node
+        run: >-
+          node scripts/test-on-electron.js "$env:RUNNER_TEMP\electron\electron.exe"
+          "dist/host/*.spec.js" "dist/client/*.spec.js"
 
   # How the package is consumed: an application installs a commit as a git dependency, and its package manager builds
   # dist/ on the application's machine through the prepare script, which calls neither a package manager by name nor a

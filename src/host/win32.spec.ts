@@ -515,7 +515,7 @@ describe('[host] Windows - stop', { skip: WINDOWS_ONLY }, () => {
     // Act
     input.end()
     await stopped
-    await holder.ends.next()
+    await holder.cuts.next()
 
     // Assert
     assert.equal(holder.received.size(), 0)
@@ -554,7 +554,7 @@ describe('[host] Windows - stop', { skip: WINDOWS_ONLY }, () => {
       message: `Could not take ${address} over: the takeover did not finish within ${SHORT_TAKEOVER_DEADLINE_MS} ms`,
     })
 
-    await holder.ends.next()
+    await holder.cuts.next()
     assert.equal(holder.received.size(), 0)
     assert.equal(holder.server.listening, true)
   })

@@ -88,10 +88,16 @@ export interface IRelay extends IRelayEnds {
 // A stand-in for the relay holding an address, which the spec controls.
 export interface IStandInHolder {
   readonly server: Server
-  // One entry per connection it accepted, every line it was sent, and one entry each time a peer ended its side.
+  // One entry per connection it accepted, and every line it was sent.
   readonly accepted: IQueue<unknown>
   readonly received: IQueue<unknown>
+  // One entry each time a peer ended its side of a connection, and for nothing else: a connection that closed with
+  // no end of its peer's side leaves none. A spec of a socket, whose two sides end apart, waits here.
   readonly ends: IQueue<unknown>
+  // One entry per connection once it is over for the holder: at its peer's end, or at its close when no end came
+  // first. A pipe's connection has no end of one side alone, and its peer's leaving reaches the holder as either, so
+  // a spec of a pipe waits here.
+  readonly cuts: IQueue<unknown>
 }
 
 // A connection to a relay's socket, with the lines the relay sent it.
@@ -199,31 +205,31 @@ export const holdAddress = async (
   const accepted = createQueue<unknown>()
   const received = createQueue<unknown>()
   const ends = createQueue<unknown>()
+  const cuts = createQueue<unknown>()
 
   const server = await listenOn(context, address, { allowHalfOpen: true }, (socket) => {
     accepted.put('accepted')
     socket.setEncoding('utf8')
     socket.on('data', createLineReader(received.put))
     socket.on('error', () => undefined)
-    // The peer's end of its side, or the close of a connection that had no end of its own: one entry either way.
-    const connection = { hasEnded: false }
 
-    const ended = (): void => {
-      if (!connection.hasEnded) {
-        connection.hasEnded = true
-        ends.put('ended')
+    socket.on('end', () => {
+      ends.put('ended')
+      cuts.put('cut')
+    })
+
+    socket.on('close', () => {
+      if (!socket.readableEnded) {
+        cuts.put('cut')
       }
-    }
-
-    socket.on('end', ended)
-    socket.on('close', ended)
+    })
 
     if (greeting !== null) {
       socket.write(encodeLine(greeting))
     }
   })
 
-  return { server, accepted, received, ends }
+  return { server, accepted, received, ends, cuts }
 }
 
 // Lets what one end already wrote reach the other, so a queue that stays empty means nothing more went out.

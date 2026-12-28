@@ -156,7 +156,7 @@ const startRelayProcess = async (context: TestContext, address: string): Promise
   const extension = createQueue<unknown>()
   stdout.on('data', createFrameReader(extension.put))
   await lineFrom(linesOf(stderr), child, 'listening')
-  assert.deepEqual(await extension.next(), HOST_HELLO)
+  assert.deepEqual(await whileItRuns(child, extension.next(), 'it sent the extension its hello'), HOST_HELLO)
 
   return { ...child, socketPath: address, input: stdin, extension }
 }
@@ -208,9 +208,9 @@ describe('[host] Windows - taking the name', { skip: WINDOWS_ONLY }, () => {
     const address = await temporaryAddress(context)
     const holder = await startRelayProcess(context, address)
     fromExtension(holder, EXTENSION_HELLO)
-    const old = await connectClient(holder)
+    const old = await whileItRuns(holder, connectClient(holder), 'its client was connected')
     send(old, { type: 'request', id: 1, method: 'slackCall', params: {}, deadline: DEADLINE })
-    const pending = await holder.extension.next()
+    const pending = await whileItRuns(holder, holder.extension.next(), "it passed the client's request on")
     const cut = closeOf(old)
 
     // Act
@@ -220,7 +220,8 @@ describe('[host] Windows - taking the name', { skip: WINDOWS_ONLY }, () => {
 
     // Assert - the old holder tells its own extension the caller is gone; the new host got only the fresh traffic
     assert.deepEqual(pending, { type: 'request', id: 1, method: 'slackCall', params: {}, deadline: DEADLINE })
-    assert.deepEqual(await holder.extension.next(), { type: 'cancel', id: 1 })
+    const told = await whileItRuns(holder, holder.extension.next(), 'it told its extension that the caller is gone')
+    assert.deepEqual(told, { type: 'cancel', id: 1 })
     await roundTrip(newer, fresh)
     assert.equal(newer.extension.size(), 0)
   })

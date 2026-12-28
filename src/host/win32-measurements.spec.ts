@@ -10,14 +10,7 @@ import { PROTOCOL_REVISION } from '../protocol/messages.js'
 import { COMPONENT_VERSION } from './component-version.js'
 import { HOST_SCRIPT, type HostRuntime, runtimeOf } from './launcher.js'
 import { WINDOWS_ONLY } from './testing.js'
-import {
-  type ILaunchArea,
-  LAUNCH_ARGUMENTS,
-  LAUNCH_MODES,
-  launchArea,
-  sendFrame,
-  systemProgram,
-} from './win32-testing.js'
+import { type ILaunchArea, LAUNCH_MODES, LAUNCH_ORIGIN, launchArea, sendFrame, systemProgram } from './win32-testing.js'
 
 // What the Windows side of the host takes for granted about the system, measured where it runs: how the command
 // processor runs a launcher of the host's shape in each of its modes, what reg.exe answers, and how the account's home
@@ -77,18 +70,19 @@ const hostLauncher = async (context: TestContext): Promise<IHostLaunch> => {
 describe('[host] Windows measurements - a launch through the command processor', { skip: WINDOWS_ONLY }, () => {
   for (const mode of LAUNCH_MODES) {
     it(`should hand a batch file the origin and the parent window as its arguments, ${mode}`, async (context) => {
-      // Arrange - a batch file that writes its arguments to standard output
+      // Arrange - a batch file that writes its first three arguments to standard output. It names them one by one:
+      // %* is a command extension, and with extensions off it stays an asterisk.
       const area = await launchArea(context, 'misha-launch-')
       const probe = join(area.dir, 'probe.bat')
-      await writeFile(probe, '@echo off\r\necho %*\r\n')
+      await writeFile(probe, '@echo off\r\necho %1 %2 %3\r\n')
 
       // Act
       const launched = await area.launch(probe, mode)
       await launched.output.ended
       const code = await launched.exited
 
-      // Assert
-      assert.equal(launched.output.bytes().toString(), `${LAUNCH_ARGUMENTS}\r\n`, launched.complaints())
+      // Assert - a batch file takes the equals sign for a separator, so --parent-window=0 reaches it as two arguments
+      assert.equal(launched.output.bytes().toString(), `${LAUNCH_ORIGIN} --parent-window 0\r\n`, launched.complaints())
       assert.equal(code, 0)
     })
 

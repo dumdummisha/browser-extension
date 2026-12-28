@@ -48,7 +48,7 @@ export const LAUNCH_MODES: readonly LaunchMode[] = [
 
 // The origin Chromium names as the launcher's first argument: an extension's id is 32 letters from a to p.
 export const LAUNCH_ORIGIN = `chrome-extension://${'abcdefghijklmnop'.repeat(2)}/`
-export const LAUNCH_ARGUMENTS = `${LAUNCH_ORIGIN} --parent-window=0`
+const LAUNCH_ARGUMENTS = `${LAUNCH_ORIGIN} --parent-window=0`
 
 // What the launched command wrote to its standard output.
 export interface ILaunchOutput {

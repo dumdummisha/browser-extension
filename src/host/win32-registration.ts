@@ -202,8 +202,9 @@ const registryStatus = (program: string, args: readonly string[], purpose: strin
 }
 
 // Registers the host in a place: the launcher, then the manifest that names it, then the registry value that names
-// the manifest, so a browser never finds a value whose manifest is missing. Whatever is at the three names is
-// replaced. The value is written every time, and serves a browser installed later as well.
+// the manifest, so the value is written only after the file it names. That is an order of writes and no promise about
+// what a browser finds: a removal that could not delete the value leaves it naming a manifest that is gone. Whatever is
+// at the three names is replaced. The value is written every time, and serves a browser installed later as well.
 export const registerHost = (place: IRegistrationPlace, target: IInstallTarget, hostScript: string): IRegistration => {
   const registration = registrationIn(place, target, hostScript)
   const { launcherPath, launcher, manifestPath, manifest, registryKey } = registration
@@ -229,7 +230,8 @@ export const registerHost = (place: IRegistrationPlace, target: IInstallTarget, 
 // Takes this installation's registration out of a place, and gives the line that says what it did. Under one home the
 // registry value and the manifest's path are the same for every installation, so what tells this one's registration
 // from another's is the launcher's bytes (its runtime and script) and the manifest's (its extension): unless both
-// files are exactly this installation's, nothing is removed.
+// files are exactly this installation's, nothing is removed. What the value holds is not read, so when both files
+// match it is deleted whatever another program may have written there since.
 //
 // The value goes first and the launcher last, since the launcher is the evidence: a run interrupted before the
 // manifest went finds both files again and can repeat. reg.exe specifies status 1 as a failure, not as an absent

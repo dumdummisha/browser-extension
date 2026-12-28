@@ -23,7 +23,9 @@ The installer also makes `~/.misha/browser-bridge` accessible only to you (mode 
 - The manifest is `misha.browser_bridge.json` in the same folder.
 - The default value of the registry key `HKCU\Software\Google\Chrome\NativeMessagingHosts\misha.browser_bridge` names the manifest. This is the key Chrome reads for your account.
 
-The installer writes the launcher first, then the manifest, then the registry value, so a browser never finds a value whose manifest is missing. It replaces whatever is at those three names. A file that already holds what the installer would write is left alone; the registry value is written at every run. The installer does not ask whether a browser is installed, so the value also serves one installed later.
+The installer writes the launcher first, then the manifest, then the registry value, so the value is written only after the manifest it names. It replaces whatever is at those three names. A file that already holds what the installer would write is left alone; the registry value is written at every run. Each file is written under a name of its own beside its place (`<file>.<random id>.new`) and renamed into place, so a reader finds the earlier file or the new one, never a part of one. A run that is cut off between the two leaves that file behind, and nothing reads it. The installer does not ask whether a browser is installed, so the value also serves one installed later.
+
+The installer takes `.misha` and `.misha\browser-bridge` under your profile folder as plain folders. If either is a junction or a link to another place, the files are written, read and removed there: the home check below compares the home's path with the profile folder's and does not look at where the folders under it lead.
 
 Once the browser has started the host, clients connect to one named pipe per user: `\\.\pipe\misha-browser-` followed by the lowercase hex SHA-256 digest of the UTF-8 text `<home>\.misha\browser-bridge\bridge.sock`. The home is hashed as it is spelled, so a client reaches the host only when it is given the same spelling. `SOCKET_PATH` of `misha-browser/client` is this name for the current user. The [security model](security.md#the-pipe-on-windows) says who can connect to it.
 
@@ -42,24 +44,27 @@ On Windows it also stops when:
 
 - the home it sees is not your account's own profile folder, for example in a shell that redirects `USERPROFILE`. The registry key belongs to the account while the files follow the home, so a run under another home would share the key and keep files of its own. The two folders are compared as they are spelled, and the error names both.
 - the path of the launcher, of the runtime or of the host's script holds `%` or `!`. The command processor rewrites such a path, so it could come to name another file. The error names the path.
-- the environment names no `SystemRoot`, under which `reg.exe` is found, or `reg.exe` cannot be started or ends with a failure, in which case the error gives its exit status.
+- the environment names no `SystemRoot`, under which `reg.exe` is found, or names one that is no full path (a drive letter with its root, or a server and share). A program under any other path would be looked for from the folder the installer happens to run in.
+- `reg.exe` cannot be started, ends without an exit status or ends with a status other than 0. The error says which, with the status when there is one.
 
-A run that is refused for its home, for a path or for a missing `SystemRoot` changes nothing. When only the registry write fails, the two files are already written and the registry value is as an earlier run left it.
+A run that is refused for its home, for a path or for its `SystemRoot` writes nothing. A run whose registry write fails has already written the two files. What the registry value holds after such a run is not known: `reg.exe` reports that it failed, not what it left.
 
 ## Removing the host on Windows
 
-`pnpm run uninstall-host` runs `node dist/host/uninstall.js dist/extension`. Run it on the runtime that ran the installer and give it the folder the installer was given: it removes a registration only when the launcher and the manifest are exactly the ones that installer writes. It then deletes the registry value, the manifest and the launcher, in that order, and leaves the registry key, the folder and everything else under `.misha`.
+`pnpm run uninstall-host` runs `node dist/host/uninstall.js dist/extension`. Run it on the runtime that ran the installer and give it the folder the installer was given: it removes a registration only when the launcher and the manifest are exactly the ones that installer writes. Those two files are all it checks. It does not read the registry value, so when both files match, the value is deleted whatever it holds, also when another program has changed it since the install.
+
+It then has `reg.exe` delete the registry value and deletes the manifest and the launcher itself, in that order. It leaves the registry key, the folder and everything else under `.misha`.
 
 It prints one line and exits 0:
 
-| Line                                                  | What happened                                                                                                                   |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `removed`                                             | The registry value, the manifest and the launcher are gone.                                                                     |
-| `files removed; registry value absent or not deleted` | Both files are gone. `reg.exe` reported a failure, which it also does when the key has no default value.                        |
-| `not this installation's: <file> is missing`          | Nothing was removed: the launcher or the manifest is not there.                                                                 |
-| `not this installation's: <file> is different`        | Nothing was removed: the file holds something else, such as a launcher for another runtime or a manifest for another extension. |
+| Line                                                  | What happened                                                                                                                                                                                                           |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `removed`                                             | `reg.exe` ended with status 0 for the delete of the value. The manifest and the launcher were then deleted.                                                                                                             |
+| `files removed; registry value absent or not deleted` | `reg.exe` ended with status 1, which it does when the key has no default value and for other failures of its own. The manifest and the launcher were deleted all the same, so a value that stayed names a missing file. |
+| `not this installation's: <file> is missing`          | Nothing was removed: the launcher or the manifest is not there.                                                                                                                                                         |
+| `not this installation's: <file> is different`        | Nothing was removed: the file holds something else, such as a launcher for another runtime or a manifest for another extension.                                                                                         |
 
-It exits 1 with the reason on standard error when the installer's own checks refuse the run (the folder argument, the home, a path with `%` or `!`), when a file cannot be read or deleted, or when `reg.exe` cannot be started or ends with a status other than 0 and 1. In the last case both files stay.
+It exits 1 with the reason on standard error when the installer's own checks refuse the run (the folder argument, the home, a path with `%` or `!`, the `SystemRoot`), when a file cannot be read or deleted, or when `reg.exe` cannot be started, ends without an exit status or ends with a status other than 0 and 1. In those three `reg.exe` cases both files stay.
 
 Exit 0 reports what the run did to the registration. A host that is already running keeps running, and a launch the browser had already begun goes on.
 

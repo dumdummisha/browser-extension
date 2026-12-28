@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url'
 // repeats the build script's own commands instead of starting that script. The application's pnpm decides which pnpm
 // runs the package's install: pnpm 12 fetches the version package.json's packageManager names for it, and on Windows a
 // script of that install that calls pnpm then stops with cmd.exe's "The system cannot find the path specified." (seen
-// where the install was the machine's first pnpm command). Node's own task runner (node --run) fails on Windows in
+// where the install was the machine's first install). Node's own task runner (node --run) fails on Windows in
 // Node 24 releases this package's engines admit: before 24.22.0 when the folder the package is prepared in has a
 // character outside the active code page, and before 24.21.0 when ComSpec spells cmd.exe in capitals. The commands
 // themselves need node and the package's own node_modules/.bin, which the install puts on PATH for its scripts.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
-import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { chmod, link, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
@@ -92,6 +92,34 @@ const fileIdentity = (path: string): readonly bigint[] => {
 
   return [ino, birthtimeNs, mtimeNs]
 }
+
+// What a file that is not the installer's holds.
+const NOT_THE_INSTALLERS = "not the installer's\n"
+
+interface IBystanders {
+  // A file outside the folder of the host's files.
+  readonly elsewhere: string
+  // Two further names of that file (hard links), in the folder of the host's files: the path of each registration
+  // file followed by ".new", where an installer that wrote through one fixed name beside each file would write.
+  readonly besideLauncher: string
+  readonly besideManifest: string
+}
+
+// Puts files that are not the installer's where its writes could reach them.
+const bystanders = async ({ dir, bridgeDir, launcherPath, manifestPath }: IScratchPlace): Promise<IBystanders> => {
+  const elsewhere = join(dir, 'elsewhere.txt')
+  const [besideLauncher, besideManifest] = [`${launcherPath}.new`, `${manifestPath}.new`]
+  await mkdir(bridgeDir, { recursive: true })
+  await writeFile(elsewhere, NOT_THE_INSTALLERS)
+  await link(elsewhere, besideLauncher)
+  await link(elsewhere, besideManifest)
+
+  return { elsewhere, besideLauncher, besideManifest }
+}
+
+// What each of the bystanders holds now.
+const bystandersText = ({ elsewhere, besideLauncher, besideManifest }: IBystanders): Promise<string[]> =>
+  Promise.all([elsewhere, besideLauncher, besideManifest].map((path) => readFile(path, 'utf8')))
 
 // A program to stand where reg.exe is and end with a status that is neither 0 nor 1, whatever it is asked: the
 // system's choice.exe, which takes none of reg.exe's arguments. The status is measured, not assumed.
@@ -281,6 +309,50 @@ describe('[host] Windows registration - install', { skip: WINDOWS_ONLY }, () => 
       ],
       [launcher, manifest, manifestPath]
     )
+  })
+
+  it('should leave files beside its own as they are, and a file elsewhere that they are further names of', async (context) => {
+    // Arrange
+    const scratch = await scratchPlace(context)
+    const beside = await bystanders(scratch)
+
+    // Act
+    const { launcher, manifest } = registerHost(scratch.place, TARGET, HOST_SCRIPT)
+
+    // Assert - the file elsewhere first: a write through one of its names would show there
+    assert.deepEqual(await bystandersText(beside), [NOT_THE_INSTALLERS, NOT_THE_INSTALLERS, NOT_THE_INSTALLERS])
+
+    assert.deepEqual(
+      [await readFile(scratch.launcherPath, 'utf8'), await readFile(scratch.manifestPath, 'utf8')],
+      [launcher, manifest]
+    )
+
+    assert.deepEqual((await readdir(scratch.bridgeDir)).toSorted(), [
+      'misha.browser_bridge.json',
+      'misha.browser_bridge.json.new',
+      'native-host.bat',
+      'native-host.bat.new',
+    ])
+  })
+
+  it('should leave those files as they are, and nothing of its own behind, when the launcher cannot be replaced', async (context) => {
+    // Arrange - another installation's launcher, which is read-only: Windows replaces no such file by a rename
+    const scratch = await scratchPlace(context)
+    const other = registerHost(scratch.place, { ...TARGET, runtime: OTHER_RUNTIME }, HOST_SCRIPT)
+    const beside = await bystanders(scratch)
+    await chmod(scratch.launcherPath, 0o444)
+
+    // Act + Assert - the rename is what fails, after the installer wrote the launcher's text beside its place
+    assert.throws(() => registerHost(scratch.place, TARGET, HOST_SCRIPT), { syscall: 'rename' })
+    assert.deepEqual(await bystandersText(beside), [NOT_THE_INSTALLERS, NOT_THE_INSTALLERS, NOT_THE_INSTALLERS])
+    assert.equal(await readFile(scratch.launcherPath, 'utf8'), other.launcher)
+
+    assert.deepEqual((await readdir(scratch.bridgeDir)).toSorted(), [
+      'misha.browser_bridge.json',
+      'misha.browser_bridge.json.new',
+      'native-host.bat',
+      'native-host.bat.new',
+    ])
   })
 
   it('should have written both files before the registry value, which a reg.exe that cannot start leaves unwritten', async (context) => {

@@ -36,27 +36,34 @@ const startStopped = (address: string, stop: AbortSignal, isAsked: boolean): Err
 // Tries to bind the server at the name: true once it listens, false when another host holds the name. Any other
 // failure of the bind ends the start. stop ends the try at once: the server is closed, which undoes a bind that had
 // completed, and listening is not waited for, since a closed server never emits it.
+//
+// The bind's result may be on its way when stop fires. A bind that failed has queued its error, and that error is
+// emitted whatever happens to the server meanwhile; with no listener it would be thrown as an error nothing caught.
+// So after a stop the error's listener stays until the server has closed, which it reports after either result, and
+// what the listener then does with the error changes nothing: the start has ended as stopped.
 const listensAt = (server: Server, address: string, stop: AbortSignal, stopped: () => Error): Promise<boolean> =>
   new Promise((resolve, reject) => {
-    const settle = (): void => {
+    const detach = (): void => {
       stop.removeEventListener('abort', onStop)
       server.off('listening', onListening)
       server.off('error', onError)
+      server.off('close', detach)
     }
 
     const onStop = (): void => {
-      settle()
+      server.off('listening', onListening)
+      server.once('close', detach)
       server.close()
       reject(stopped())
     }
 
     const onListening = (): void => {
-      settle()
+      detach()
       resolve(true)
     }
 
     const onError = (error: NodeJS.ErrnoException): void => {
-      settle()
+      detach()
 
       if (error.code === 'EADDRINUSE') {
         resolve(false)

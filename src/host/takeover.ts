@@ -12,9 +12,9 @@ import {
 
 // How the exchange with the relay holding the bridge's address ended, for the host that asked it to let go.
 export type HolderAnswer =
-  // The holder cut the connection after the takeover lines went out: it let go.
+  // The holder cut the connection after the takeover lines went out: it let go, or it is gone.
   | { readonly kind: 'let-go' }
-  // The connection closed before the holder's whole first line came; failure is the connection's error, if it had one.
+  // The holder cut the connection before its whole first line came; failure is the connection's error, if it had one.
   | { readonly kind: 'cut-before-hello'; readonly failure: Error | undefined }
   // The holder refused this host's hello with its diagnostic, after the takeover lines went out.
   | { readonly kind: 'refused'; readonly diagnostic: BridgeIncompatible }
@@ -38,49 +38,57 @@ export const takeoverStopped = (address: string, stop: AbortSignal): Error =>
   new Error(`Could not take ${address} over: ${errorMessage(stop.reason)}`)
 
 // Asks the relay holding the address to let go, over a connection to it, as a host taking the address over
-// (messages.ts takeover), and resolves with how that ended once the connection closed. The holder's hello must agree
-// before takeover goes out; a holder of another revision, or one whose hello does not read, is sent the diagnostic and
-// keeps the address, since the browser-restart recovery is what ends a host this one cannot talk to. A holder that
-// refuses this host's hello sends its diagnostic before it ends the connection. Either refusal closes the connection at
-// once, whether or not the holder ends its side. The holder's extension-leg state, which follows its hello, says
-// nothing about the takeover and is dropped. stop ends the exchange from outside (its deadline passed, or the browser's
-// pipe ended): the connection is destroyed.
+// (messages.ts takeover), and resolves with how that ended. The holder's hello must agree before the takeover lines go
+// out; a holder of another revision, or one whose hello does not read, keeps the address, since the browser-restart
+// recovery is what ends a host this one cannot talk to. A holder that refuses this host's hello sends its diagnostic.
+// The holder's extension-leg state, which follows its hello, says nothing about the takeover and is dropped. stop ends
+// the exchange from outside (its deadline passed, or the browser's pipe ended).
+//
+// The lines go out in one write and the connection stays open in both directions: the holder acts on the takeover
+// line, and its cut of the connection is its answer. Ending this side instead would close the whole connection where a
+// connection has no half-close, which a holder slower than that would see as this host leaving.
+//
+// Every answer but a cut is decided here, and decided before the connection is destroyed, so the close that follows
+// this host's own destroy is never read as the holder's cut. None waits on the holder: a diagnostic is written and the
+// connection destroyed in the same turn, since a flush would wait for a holder that reads nothing. Whether the holder
+// receives that line is therefore not promised, and nothing depends on it: a holder only logs it.
 export const askHolderToLetGo = (holder: Socket, local: IHandshakeEnd, stop: AbortSignal): Promise<HolderAnswer> =>
   new Promise((resolve) => {
-    // decided: how the exchange ended, once this host knows; the first answer stands. failure: the connection's error.
-    const exchange: { isAsked: boolean; decided: HolderAnswer | null; failure?: Error } = {
-      isAsked: false,
-      decided: null,
-    }
+    // isAsked turns true at the call that writes the takeover lines and never turns back. failure: the connection's
+    // error, if it had one.
+    const exchange: { isAsked: boolean; isSettled: boolean; failure?: Error } = { isAsked: false, isSettled: false }
 
-    const decide = (answer: HolderAnswer): void => {
-      exchange.decided ??= answer
-    }
+    const settle = (answer: HolderAnswer): void => {
+      if (exchange.isSettled) {
+        return
+      }
 
-    const onStop = (): void => {
-      decide({ kind: 'stopped', isAsked: exchange.isAsked })
+      exchange.isSettled = true
+      stop.removeEventListener('abort', onStop)
+      resolve(answer)
       holder.destroy()
     }
 
+    const onStop = (): void => settle({ kind: 'stopped', isAsked: exchange.isAsked })
+
     const readLines = createLineReader((raw) => {
+      if (exchange.isSettled) {
+        return
+      }
+
       if (exchange.isAsked) {
         const diagnostic = BridgeIncompatibleSchema.safeParse(raw)
         if (diagnostic.success && diagnostic.data.leg === 'host-client') {
-          decide({ kind: 'refused', diagnostic: diagnostic.data })
-          holder.destroy()
+          settle({ kind: 'refused', diagnostic: diagnostic.data })
         }
 
         return
       }
 
-      if (exchange.decided !== null) {
-        return
-      }
-
       const reading = readHello(raw, HostHelloSchema, local, 'host-client')
       if (reading.kind === 'incompatible') {
-        decide({ kind: 'unreadable', isAsked: false, found: reading.diagnostic })
-        holder.end(encodeLine(reading.diagnostic), () => holder.destroy())
+        holder.write(encodeLine(reading.diagnostic))
+        settle({ kind: 'unreadable', isAsked: false, found: reading.diagnostic })
         return
       }
 
@@ -92,7 +100,7 @@ export const askHolderToLetGo = (holder: Socket, local: IHandshakeEnd, stop: Abo
       }
 
       exchange.isAsked = true
-      holder.end(`${encodeLine(hello)}${encodeLine({ type: 'takeover' } satisfies Takeover)}`)
+      holder.write(`${encodeLine(hello)}${encodeLine({ type: 'takeover' } satisfies Takeover)}`)
     }, HOST_LINE_MAX_LENGTH)
 
     holder.setEncoding('utf8')
@@ -102,8 +110,7 @@ export const askHolderToLetGo = (holder: Socket, local: IHandshakeEnd, stop: Abo
         readLines(chunk)
       } catch (error) {
         const found = error instanceof Error ? error : new Error(String(error))
-        decide({ kind: 'unreadable', isAsked: exchange.isAsked, found })
-        holder.destroy(found)
+        settle({ kind: 'unreadable', isAsked: exchange.isAsked, found })
       }
     })
 
@@ -112,12 +119,7 @@ export const askHolderToLetGo = (holder: Socket, local: IHandshakeEnd, stop: Abo
     })
 
     holder.once('close', () => {
-      stop.removeEventListener('abort', onStop)
-      const cut: HolderAnswer = exchange.isAsked
-        ? { kind: 'let-go' }
-        : { kind: 'cut-before-hello', failure: exchange.failure }
-
-      resolve(exchange.decided ?? cut)
+      settle(exchange.isAsked ? { kind: 'let-go' } : { kind: 'cut-before-hello', failure: exchange.failure })
     })
 
     if (stop.aborted) {

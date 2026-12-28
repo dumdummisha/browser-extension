@@ -91,12 +91,16 @@ export const sameHome = (seen: string, profile: string): string => {
 export const accountHome = (): string => sameHome(homedir(), userInfo().homedir)
 
 // The one form the system's root is taken in: a drive letter, a colon and a separator, as in C:\Windows. The folder
-// of the system's programs is joined to the root, and a root of any other form could name another place once it is.
-// A path with no drive, or with a drive and no root, is read from the folder and drive the process happens to work
-// in, and so is one that starts with three separators, which the join folds into one. Two separators at the start
-// name a server and a share, and the join takes those from whatever follows: \\Windows with System32 joined to it is
-// the share System32 on a server called Windows. A root that does name a server and a share is refused with those: a
-// program under it would come from another computer.
+// of the system's programs is joined to the root, and a root of another form could name another place once it is.
+// Windows and .\Windows are read from the folder the process happens to work in, C:Windows from the folder it works
+// in on that drive, and \Windows from the root of the drive it works on, as is ///Windows, whose three separators
+// the join folds into one. \\Windows keeps its two, and a path that starts with two can name a server and a share,
+// which the join takes from whatever follows: with System32 joined to it, that root is the share System32 on a
+// server called Windows.
+//
+// Not every path that starts with two separators is on a network: \\?\C:\Windows names a folder on a drive in
+// another notation. The rule takes none of them, so it needs no parser of those forms. A root that does name a server
+// and a share is refused with them: a program under it would come from another computer.
 const ON_A_DRIVE = /^[A-Za-z]:[\\/]/u
 
 // A program of Windows' own by its absolute path, under the system's root, which the environment names as SystemRoot.

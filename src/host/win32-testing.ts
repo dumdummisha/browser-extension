@@ -232,14 +232,20 @@ const launch = async (
   }
 }
 
-// Whether the process pid still runs.
+// Whether the process pid still runs. Only the system's answer that there is no such process says it is gone. A probe
+// that fails any other way, as one of a process this one may not query does, says nothing about the process, and its
+// error goes to the caller.
 export const isRunning = (pid: number): boolean => {
   try {
     process.kill(pid, 0)
 
     return true
-  } catch {
-    return false
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ESRCH') {
+      return false
+    }
+
+    throw error
   }
 }
 
@@ -256,8 +262,9 @@ const killTree = ({ pid, exitCode, signalCode }: ChildProcess): number | null | 
 // Ends what a launch left: the command processor with everything it started, and the launch's pipes. The pipes go
 // before anything is waited for, since a host that outlived the kill ends when its input does. The command
 // processor's exit is waited for only when it is sure to come: nothing had to be killed, the kill succeeded, or the
-// system no longer lists the process. A command processor that was never started has no exit, and one that still runs
-// after a kill that failed fails the test's end with what the kill answered, where a wait would stay pending for good.
+// system says there is no such process any more. A command processor that was never started has no exit. One that
+// still runs after a kill that failed fails the test's end with what the kill answered, and one the system cannot be
+// asked about fails it with the error of that question (isRunning), where a wait would stay pending for good.
 const endLaunch = async ({ servers, sockets, command }: IOwnedLaunch): Promise<void> => {
   const killed = command === undefined ? undefined : killTree(command.process)
 
